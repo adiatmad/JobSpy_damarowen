@@ -120,7 +120,7 @@ def render_search_guide() -> None:
             - **Kecocokan Tinggi** — semua kata kunci ada di judul.
             - **Kecocokan Sedang** — sebagian kata kunci ada di judul.
             - **Kecocokan Rendah** — kata kunci hanya ada di deskripsi, atau tidak ada sama sekali.
-            - **Dibanding UMK** — perkiraan gaji dibanding upah minimum resmi 2026 di kota itu. Data: [Nafkah](https://nafkah.adenaufal.com/), CC-BY-4.0.
+            - **Dibanding UMK** — gaji dibanding upah minimum resmi 2026 di kota itu. "Mulai di bawah UMK" berarti batas bawahnya lebih rendah dari UMK, jadi tanyakan angka pastinya. Data: [Nafkah](https://nafkah.adenaufal.com/), CC-BY-4.0.
             - **Peringatan kuning** — situs itu gagal atau membatasi pencarian. Ini bukan berarti tidak ada lowongan.
             - **Daftar saya** — lowongan yang kamu simpan. Tidak disimpan di server, jadi unduh sebelum menutup halaman.
             """

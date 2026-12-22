@@ -19,10 +19,10 @@ Checked in the live app and the code on 2026-12-22:
 3. One visitor never sees another visitor's list. The app writes no list to disk.
 4. A list can be downloaded and opened again. Rows with unknown statuses or non-web links are ignored.
 5. Salary fields from the board win over the description. A single amount in a description needs a salary word before it.
-6. The minimum wage shows its year. A location that cannot be matched shows no number.
+6. The minimum wage shows its year. A location that cannot be matched shows no number. A range is compared by both ends: one that starts below the minimum says so.
 7. The interface is in Indonesian.
 8. Each job is a card with its salary, link and status, so nothing is cut off on a phone.
-9. After a search the form folds away and the jobs come first.
+9. After every search the form folds away and the jobs come first.
 10. The same search within 15 minutes is answered from memory, unless a board failed or a proxy was used.
 11. Common Indonesian and English job words match each other, such as "admin" and "administrasi".
 12. Text and buttons have a contrast of at least 4.5:1 in light and dark mode.

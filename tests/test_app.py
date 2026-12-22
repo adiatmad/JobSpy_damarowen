@@ -135,3 +135,11 @@ def test_upload_rejects_other_files_and_bad_rows():
             saved_jobs.from_csv(content)
     content = b"status,title,job_url\nDilamar,Bad,javascript:alert(1)\nHacked,Bad,https://x.test/1\nDilamar,Good,https://x.test/2\n"
     assert saved_jobs.from_csv(content)["title"].tolist() == ["Good"]
+
+
+def test_every_search_folds_the_form(fake_boards):
+    app = search(AppTest.from_file(APP, default_timeout=60).run())
+    assert app.session_state["form_open"] is False
+    app.session_state["form_open"] = True
+    app = search(app.run())
+    assert app.session_state["form_open"] is False

@@ -16,7 +16,7 @@ Tested on 22 December 2026 with JobSpy 1.5.0 from a GitHub Actions server:
 | Glassdoor | Indonesia is not supported |
 | Google Jobs | Unavailable in JobSpy |
 
-Streamlit Community Cloud uses other addresses, so results there can differ.
+The live app on Streamlit Community Cloud gave the same picture on the same day: Indeed worked in both searches, LinkedIn returned 20 jobs and was then rate-limited on the next search, and JobStreet was blocked.
 
 ## Container
 
