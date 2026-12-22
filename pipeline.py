@@ -159,7 +159,7 @@ def categorize_work_type(row) -> str:
     description = str(row.get("description", ""))
     if _HYBRID_LABEL.search(label) or _HYBRID_TEXT.search(description):
         return "Hybrid"
-    if row.get("is_remote") is True or _REMOTE_LABEL.search(label) or _REMOTE_TEXT.search(description):
+    if str(row.get("is_remote")) == "True" or _REMOTE_LABEL.search(label) or _REMOTE_TEXT.search(description):
         return "Remote"
     return "Di lokasi"
 
@@ -183,10 +183,9 @@ def process_job_data(df: pd.DataFrame) -> pd.DataFrame:
     locations = df["location"] if "location" in df.columns else [""] * len(df)
     regions = [find_umk(location) for location in locations]
     df["salary"] = [salary.text if salary else NO_SALARY for salary in salaries]
+    df["salary_monthly"] = [salary.monthly_idr if salary else None for salary in salaries]
     df["umk"] = [f"{region['name']}: {format_rupiah(region['umk'])}" if region else "" for region in regions]
     df["umk_check"] = [compare_with_umk(salary, location) for salary, location in zip(salaries, locations)]
-    if "job_fingerprint" not in df.columns:
-        df["job_fingerprint"] = df.apply(job_fingerprint, axis=1)
     if "location" in df.columns:
         df["location"] = df["location"].map(tidy_location)
     return df

@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 import pandas as pd
 
-NEW = "Baru"
+NEW = "Belum disimpan"
 STATUSES = (NEW, "Disimpan", "Dilamar", "Wawancara", "Diterima", "Ditolak", "Dibatalkan")
 COLUMNS = ("status", "title", "company", "location", "salary", "date_posted", "source", "job_url")
 MAX_ROWS = 2000
@@ -22,7 +22,7 @@ def empty_list() -> pd.DataFrame:
 
 
 def update_statuses(saved: pd.DataFrame, jobs: pd.DataFrame) -> pd.DataFrame:
-    """Keep every job whose status is not "Baru"; drop those set back to it."""
+    """Keep every job the visitor gave a status; drop those set back to NEW."""
     changed = jobs.reindex(columns=list(COLUMNS)).fillna("").astype(str)
     others = saved[~saved["job_url"].isin(changed["job_url"])]
     kept = changed[changed["status"] != NEW]

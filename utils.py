@@ -28,6 +28,10 @@ def inject_custom_css():
                 margin-bottom: 8px !important;
             }
         }
+        /* The underline marks the active tab. Green text is too dark to read in dark mode. */
+        [role="tab"][aria-selected="true"], [role="tab"][aria-selected="true"] p {
+            color: inherit !important;
+        }
         .dua-card {
             background: #f8f9fa;
             border-radius: 12px;

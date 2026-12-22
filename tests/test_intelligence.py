@@ -134,3 +134,14 @@ def test_validate_jobs_enforces_freshness_and_excludes_unknown_by_default():
     result = validate_jobs(jobs, hours_old=24 * 30)
     assert set(result["title"]) == {"Fresh"}
     assert "Unknown" not in set(result["title"])
+
+
+def test_indonesian_and_english_job_words_match():
+    jobs = pd.DataFrame([
+        {"title": "Staff Administrasi", "location": "Surabaya"},
+        {"title": "Sopir Pribadi", "location": "Surabaya"},
+    ])
+    assert score_jobs(jobs, "admin", "Surabaya").set_index("title")["Relevance"].to_dict() == {
+        "Staff Administrasi": "Strong", "Sopir Pribadi": "Weak",
+    }
+    assert score_jobs(jobs, "driver", "Surabaya").iloc[0]["title"] == "Sopir Pribadi"

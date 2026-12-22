@@ -1,5 +1,6 @@
 """Teman Cari Kerja: Streamlit screen. Search logic lives in the other modules."""
 
+import re
 from datetime import datetime
 
 import pandas as pd
@@ -11,13 +12,21 @@ from guide import render_search_guide
 from intelligence import score_jobs
 from opportunity import build_google_research_links, build_research_brief
 from pipeline import categorize_work_type, deduplicate_jobs, process_job_data, validate_jobs
-from salary import UMK_YEAR
+from salary import NO_SALARY, UMK_YEAR
 from scraper import DEFAULT_SITES, INDONESIA_SITES, SOURCE_HELP, SOURCE_LABELS, SUPPORTED_SITES
-from search_engine import search_sources
+from search_engine import SearchRun, search_sources
 from utils import build_manual_search_links, glassdoor_supports_country, inject_custom_css, render_dua_cards
 
 AGE_OPTIONS = {"24 jam": 24, "3 hari": 72, "7 hari": 168, "14 hari": 336, "30 hari": 720, "Kapan saja": 0}
 MATCH_LABELS = {"Strong": "Tinggi", "Partial": "Sedang", "Weak": "Rendah", "Unknown": "Rendah"}
+PAGE_SIZE = 10
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des")
+# Each option names the column to sort by. Results already arrive with the best match first.
+SORT_OPTIONS = {"Paling cocok": None, "Terbaru": "date_posted", "Gaji tertinggi": "salary_monthly"}
+EXPORT_COLUMNS = [
+    "status", "title", "company", "location", "Work Type", "salary", "umk", "umk_check",
+    "date_posted", "match", "source", "job_url", "description",
+]
 WORK_TYPES = ["Di lokasi", "Hybrid", "Remote"]
 SOURCE_PROBLEMS = {
     "PARTIAL": "terhenti sebelum selesai, jadi hasilnya mungkin belum lengkap",
@@ -33,27 +42,50 @@ state = st.session_state
 state.setdefault("jobs", pd.DataFrame())
 state.setdefault("search", None)
 state.setdefault("saved", saved_jobs.empty_list())
-# Streamlit's table editor keeps edits by row number, so its key must change with its rows.
-state.setdefault("results_version", 0)
-state.setdefault("saved_version", 0)
+state.setdefault("shown", PAGE_SIZE)
 
 
-def replace_saved(saved: pd.DataFrame) -> None:
-    if not saved.equals(state.saved):
-        state.saved = saved
-        state.saved_version += 1
+class IncompleteSearch(Exception):
+    """Carries a search with a failed board past the cache, so trying again really tries again."""
+
+    def __init__(self, run: SearchRun):
+        super().__init__("A job board failed")
+        self.run = run
+
+
+@st.cache_data(ttl="15m", max_entries=50, show_spinner=False)
+def complete_search(sites: tuple[str, ...], **settings) -> SearchRun:
+    """Reuse the same public search for a while: asking a board less often avoids being blocked."""
+    run = search_sources(list(sites), **settings)
+    if any(item.status not in {"SUCCESS", "EMPTY"} for item in run.sources):
+        raise IncompleteSearch(run)
+    return run
+
+
+def find_jobs(settings: dict) -> SearchRun:
+    options = {
+        "search_term": settings["term"], "location": settings["location"], "country_indeed": settings["country"],
+        "results_wanted": settings["results_wanted"], "hours_old": settings["hours_old"],
+    }
+    if settings["proxy"].strip():
+        # A proxy can hold a password, so it must not become part of a cache.
+        return search_sources(settings["sites"], proxy=settings["proxy"], **options)
+    try:
+        return complete_search(tuple(settings["sites"]), **options)
+    except IncompleteSearch as incomplete:
+        return incomplete.run
 
 
 def render_search_form() -> dict | None:
     """Return the search settings when the visitor submits the form."""
-    with st.form("search_form"):
+    with st.form("search_form", border=False):
         term_column, place_column, age_column = st.columns([3, 2, 1])
         term = term_column.text_input("Posisi atau kata kunci", placeholder="Contoh: data analyst, admin, GIS")
         location = place_column.text_input("Lokasi", value="Indonesia", help="Kota atau negara. Contoh: Surabaya.")
         age = age_column.selectbox("Diposting dalam", list(AGE_OPTIONS), index=2)
 
         sites = []
-        st.caption("Cari di:")
+        st.markdown("Cari di")
         for column, site in zip(st.columns(len(INDONESIA_SITES)), INDONESIA_SITES):
             if column.checkbox(SOURCE_LABELS[site], value=site in DEFAULT_SITES, help=SOURCE_HELP[site]):
                 sites.append(site)
@@ -104,11 +136,7 @@ def run_search(settings: dict) -> None:
     with waiting.container():
         with st.spinner("Mencari lowongan. Biasanya kurang dari setengah menit..."):
             render_dua_cards()
-            run = search_sources(
-                settings["sites"], search_term=settings["term"], location=settings["location"],
-                country_indeed=settings["country"], results_wanted=settings["results_wanted"],
-                hours_old=settings["hours_old"], proxy=settings["proxy"],
-            )
+            run = find_jobs(settings)
             dated = validate_jobs(run.jobs, settings["hours_old"], include_unknown_dates=settings["include_unknown_dates"])
             jobs = deduplicate_jobs(dated)
             if not jobs.empty:
@@ -126,81 +154,119 @@ def run_search(settings: dict) -> None:
         "outside_dates": len(run.jobs) - len(dated),
         "duplicates": len(dated) - len(jobs),
     }
-    state.results_version += 1
+    state.shown = PAGE_SIZE
 
 
-def render_source_summary(search: dict) -> None:
-    counts = [f"{SOURCE_LABELS.get(item['source'], item['source'])}: {item['result_count']}" for item in search["sources"]]
-    notes = [f"Ditemukan — {', '.join(counts)}."]
+def plain(text) -> str:
+    """Show listing text as written, not as Markdown."""
+    return re.sub(r"([\\`*_{}\[\]()#+.!|$~:<>-])", r"\\\1", str(text))
+
+
+def readable_date(value) -> str:
+    day = pd.to_datetime(value, errors="coerce")
+    return "tanggal tidak disebut" if pd.isna(day) else f"{day.day} {MONTHS[day.month - 1]} {day.year}"
+
+
+def render_search_notes(search: dict) -> None:
+    counts = [f"{SOURCE_LABELS.get(item['source'], item['source'])} {item['result_count']}" for item in search["sources"]]
+    notes = [f"Ditemukan: {', '.join(counts)}."]
     if search["outside_dates"]:
         notes.append(f"{search['outside_dates']} dibuang karena tanggalnya terlalu lama atau tidak ada.")
     if search["duplicates"]:
         notes.append(f"{search['duplicates']} lowongan ganda digabung.")
     st.caption(" ".join(notes))
-    for item in search["sources"]:
-        if item["status"] not in {"SUCCESS", "EMPTY"}:
-            name = SOURCE_LABELS.get(item["source"], item["source"])
-            problem = SOURCE_PROBLEMS.get(item["status"], "gagal dibaca. Ini bukan berarti tidak ada lowongan")
-            st.warning(f"**{name}** {problem}.")
 
-
-def render_manual_links(search: dict) -> None:
-    links = build_manual_search_links(
+    links = " · ".join(f"[{name}]({url})" for name, url in build_manual_search_links(
         search["term"], search["location"], search["hours_old"], search["custom_exclude"], search["exclude_age"]
-    )
-    st.markdown("**Cari juga di:** " + " · ".join(f"[{name}]({url})" for name, url in links))
+    ))
+    problems = [
+        f"**{SOURCE_LABELS.get(item['source'], item['source'])}** "
+        + SOURCE_PROBLEMS.get(item["status"], "gagal dibaca. Ini bukan berarti tidak ada lowongan")
+        for item in search["sources"] if item["status"] not in {"SUCCESS", "EMPTY"}
+    ]
+    if problems:
+        st.warning(". ".join(problems) + f".\n\nCari juga di: {links}")
+    else:
+        st.markdown(f"Cari juga di: {links}")
 
 
-def status_editor(frame: pd.DataFrame, columns: list[str], key: str) -> pd.DataFrame:
-    return st.data_editor(
-        frame[columns],
-        column_config={
-            "status": st.column_config.SelectboxColumn("Status", options=list(saved_jobs.STATUSES), required=True),
-            "title": st.column_config.TextColumn("Posisi", width="medium"),
-            "company": st.column_config.TextColumn("Perusahaan"),
-            "location": st.column_config.TextColumn("Lokasi"),
-            "Work Type": st.column_config.TextColumn("Cara kerja", help="'Di lokasi' berarti tidak ada keterangan remote atau hybrid."),
-            "salary": st.column_config.TextColumn("Gaji"),
-            "umk_check": st.column_config.TextColumn("Dibanding UMK", help=f"Perkiraan gaji dibanding upah minimum {UMK_YEAR} di kota itu."),
-            "date_posted": st.column_config.TextColumn("Diposting"),
-            "match": st.column_config.TextColumn("Kecocokan", help="Seberapa banyak kata kunci muncul di judul lowongan."),
-            "source": st.column_config.TextColumn("Sumber"),
-            "job_url": st.column_config.LinkColumn("Lowongan", display_text="Buka ↗"),
-        },
-        disabled=[column for column in columns if column != "status"],
-        width="stretch", hide_index=True, key=key,
-    )
+def change_status(job: dict, key: str) -> None:
+    state.saved = saved_jobs.update_statuses(state.saved, pd.DataFrame([{**job, "status": state[key]}]))
 
 
-def render_job_detail(jobs: pd.DataFrame, search: dict) -> None:
-    st.subheader("Lihat satu lowongan")
-    index = st.selectbox(
-        "Pilih lowongan", list(jobs.index), label_visibility="collapsed",
-        format_func=lambda i: f"{jobs.at[i, 'title']} — {jobs.at[i, 'company']}",
-    )
-    job = jobs.loc[index]
-    st.markdown(f"**Alasan kecocokan:** {job['Why Match']}")
-    st.markdown(f"**Gaji:** {job['salary']}" + (f" ({job['umk_check'][0].lower()}{job['umk_check'][1:]})" if job["umk_check"] else ""))
+def render_job_card(job: dict, place: str) -> None:
+    """One job, used for both the results and the saved list."""
+    status_key = f"{place}-{job['job_url']}"
+    # Set before the widget is drawn, so both tabs always show the same status.
+    state[status_key] = saved_jobs.statuses_by_url(state.saved).get(job["job_url"], saved_jobs.NEW)
+
+    with st.container(border=True):
+        facts, actions = st.columns([3, 1], vertical_alignment="center")
+        with facts:
+            st.markdown(f"#### {plain(job['title'])}")
+            where = [job["company"], job["location"], job.get("Work Type") if job.get("Work Type") != "Di lokasi" else ""]
+            st.markdown(" · ".join(plain(part) for part in where if part))
+            salary = f"Gaji: {job['salary']}" if job["salary"] and job["salary"] != NO_SALARY else "Gaji tidak disebut"
+            if job.get("umk_check"):
+                salary += f" · {job['umk_check']}"
+            st.badge(plain(salary), color={"Di atas UMK": "green", "Di bawah UMK": "orange"}.get(job.get("umk_check"), "gray"))
+            details = [f"Diposting {readable_date(job['date_posted'])}", job["source"]]
+            if job.get("match"):
+                details.append(f"Kecocokan {job['match'].lower()}")
+            st.caption(" · ".join(details))
+        with actions:
+            st.link_button("Buka lowongan", job["job_url"], width="stretch")
+            st.selectbox(
+                f"Status untuk {job['title']}", saved_jobs.STATUSES, key=status_key, label_visibility="collapsed",
+                on_change=change_status, args=(job, status_key),
+            )
+        if place == "results":
+            with st.expander("Detail"):
+                render_job_detail(job, status_key)
+
+
+def render_job_detail(job: dict, key: str) -> None:
+    st.markdown(f"**Kecocokan {job['match'].lower()}:** {job['Why Match']}.")
     if job["umk"]:
         st.markdown(
-            f"**Upah minimum {UMK_YEAR}** — {job['umk']}. "
+            f"**Upah minimum {UMK_YEAR}** di {job['umk'].replace(': ', ' adalah ')}. "
             "[Hitung biaya hidup di Nafkah ↗](https://nafkah.adenaufal.com/)"
         )
+    links = " · ".join(f"[{name}]({url})" for name, url in build_google_research_links(job))
+    st.markdown(f"**Periksa perusahaannya di Google:** {links}")
+    st.download_button(
+        "Unduh catatan lowongan", build_research_brief(job).encode("utf-8"), "catatan-lowongan.md", "text/markdown",
+        key=f"brief-{key}", on_click="ignore",
+    )
     description = job.get("description")
     if isinstance(description, str) and description.strip():
-        with st.expander("Deskripsi lowongan"):
-            st.markdown(description)
+        st.markdown("**Deskripsi**")
+        # Headings from the listing would be larger than the job title.
+        st.markdown(re.sub(r"^#{1,6}\s*(.+?)\s*#*$", r"**\1**", description, flags=re.MULTILINE))
     else:
-        st.caption("Situs ini tidak memberikan deskripsi di hasil pencarian. Baca di halaman aslinya.")
-    open_column, download_column = st.columns(2)
-    open_column.link_button("Buka lowongan asli", job["job_url"], type="primary", width="stretch")
-    download_column.download_button(
-        "Unduh catatan riset", build_research_brief(job.to_dict()).encode("utf-8"),
-        "catatan-riset.md", "text/markdown", width="stretch",
-    )
-    st.markdown("**Periksa perusahaannya:** " + " · ".join(
-        f"[{name}]({url})" for name, url in build_google_research_links(job.to_dict())
-    ))
+        st.caption("Deskripsi hanya ada di halaman aslinya.")
+
+
+def choose_jobs(jobs: pd.DataFrame) -> pd.DataFrame:
+    """Apply the visitor's filters. A filter that changes nothing is not shown."""
+    weak = jobs["match"] == "Rendah"
+    # When every result is weak, hiding them would leave an empty page.
+    can_hide = bool(weak.any() and not weak.all())
+    with st.expander("Urutkan dan saring" + (f" · {weak.sum()} kurang cocok" if can_hide else "")):
+        order = st.selectbox("Urutkan", list(SORT_OPTIONS))
+        available = [work_type for work_type in WORK_TYPES if (jobs["Work Type"] == work_type).any()]
+        work_type = "Semua"
+        if len(available) > 1:
+            work_type = st.selectbox(
+                "Cara kerja", ["Semua", *available], help="'Di lokasi' berarti tidak ada keterangan remote atau hybrid.",
+            )
+        show_weak = can_hide and st.checkbox(f"Tampilkan juga {weak.sum()} lowongan yang kurang cocok")
+    if can_hide and not show_weak:
+        jobs = jobs[~weak]
+    if work_type != "Semua":
+        jobs = jobs[jobs["Work Type"] == work_type]
+    column = SORT_OPTIONS[order]
+    return jobs.sort_values(column, ascending=False, na_position="last", kind="stable") if column else jobs
 
 
 def render_results() -> None:
@@ -209,87 +275,60 @@ def render_results() -> None:
         st.info("Isi posisi yang kamu cari, lalu tekan **Cari lowongan**.")
         return
     if jobs.empty:
-        st.subheader("Belum ada lowongan yang cocok")
-        render_source_summary(search)
+        st.header("Belum ada lowongan yang cocok", anchor=False)
         st.markdown("Coba kata kunci yang lebih umum, atau pilih rentang tanggal yang lebih panjang.")
-        render_manual_links(search)
+        render_search_notes(search)
         return
 
-    st.subheader(f"{len(jobs)} lowongan untuk “{search['term']}”")
-    render_source_summary(search)
-    render_manual_links(search)
-
-    filter_column, weak_column = st.columns(2, vertical_alignment="bottom")
-    work_types = filter_column.multiselect("Cara kerja", WORK_TYPES, default=WORK_TYPES)
-    weak_count = int((jobs["match"] == "Rendah").sum())
-    # When every result is weak, hiding them would leave an empty table.
-    show_weak = weak_count == len(jobs) or weak_count == 0 or weak_column.checkbox(
-        f"Tampilkan juga {weak_count} lowongan yang kurang cocok"
-    )
-    visible = jobs[jobs["Work Type"].isin(work_types)]
-    if not show_weak:
-        visible = visible[visible["match"] != "Rendah"]
+    st.header(f"{len(jobs)} lowongan untuk “{plain(search['term'])}”", anchor=False)
+    render_search_notes(search)
+    visible = choose_jobs(jobs)
+    if state.saved.empty:
+        st.caption("Pilih status pada lowongan untuk menyimpannya ke **Daftar saya**.")
     if visible.empty:
-        st.info("Tidak ada lowongan dengan filter ini.")
-        return
+        st.info("Tidak ada lowongan dengan saringan ini.")
+    for job in visible.head(state.shown).to_dict("records"):
+        render_job_card(job, "results")
 
-    view = f"{state.results_version}-{show_weak}-{'-'.join(work_types)}"
-    if state.get("view") != view:
-        state.view = view
-        state.view_statuses = saved_jobs.statuses_by_url(state.saved)
-    visible = visible.assign(status=visible["job_url"].map(state.view_statuses).fillna(saved_jobs.NEW))
-    columns = ["status", "job_url", "title", "company", "location", "Work Type", "salary", "date_posted", "match", "source"]
-    if (visible["umk_check"] != "").any():
-        columns.insert(7, "umk_check")
-    st.caption("Ubah **Status** untuk menyimpan lowongan ke tab **Daftar saya**.")
-    edited = status_editor(visible, columns, key=f"results-{view}")
-    replace_saved(saved_jobs.update_statuses(state.saved, visible.assign(status=edited["status"])))
+    hidden = len(visible) - state.shown
+    if hidden > 0 and st.button(f"Tampilkan {min(PAGE_SIZE, hidden)} lagi ({hidden} belum tampil)", width="stretch"):
+        state.shown += PAGE_SIZE
+        st.rerun()
 
+    export = visible.assign(status=visible["job_url"].map(saved_jobs.statuses_by_url(state.saved)).fillna(saved_jobs.NEW))
     st.download_button(
-        "Unduh hasil ini (CSV)",
-        saved_jobs.to_csv(visible.assign(status=edited["status"])[[*columns, "umk", "description"]]),
-        f"lowongan_{datetime.now():%Y-%m-%d_%H%M}.csv", "text/csv",
+        f"Unduh {len(export)} lowongan ini (CSV)", saved_jobs.to_csv(export[EXPORT_COLUMNS]),
+        f"lowongan_{datetime.now():%Y-%m-%d_%H%M}.csv", "text/csv", on_click="ignore",
     )
-    render_job_detail(visible, search)
 
 
 def render_saved_list() -> None:
     saved = state.saved
-    st.subheader("Daftar saya")
-    st.warning(
-        "Daftar ini hanya ada di tab browser ini. **Unduh sebelum menutup halaman**, "
-        "lalu buka lagi filenya saat kamu kembali.", icon="💾",
-    )
+    st.header("Daftar saya", anchor=False)
     if saved.empty:
-        st.info("Daftarmu masih kosong. Ubah Status sebuah lowongan di hasil pencarian untuk menyimpannya.")
+        st.info("Daftarmu masih kosong. Pilih status pada sebuah lowongan di hasil pencarian untuk menyimpannya.")
     else:
+        st.warning("**Unduh daftar ini sebelum menutup halaman.** Daftarmu tidak disimpan di server.")
+        st.download_button(
+            "Unduh daftar saya (CSV)", saved_jobs.to_csv(saved),
+            f"daftar-lamaran_{datetime.now():%Y-%m-%d}.csv", "text/csv", type="primary", on_click="ignore",
+        )
         counts = saved["status"].value_counts()
         st.caption(" · ".join(f"{status}: {counts[status]}" for status in saved_jobs.STATUSES if status in counts))
-        edited = status_editor(
-            saved, ["status", "job_url", "title", "company", "location", "salary", "date_posted", "source"],
-            key=f"saved-{state.saved_version}",
-        )
-        st.caption("Pilih status **Baru** untuk menghapus lowongan dari daftar.")
-        st.download_button(
-            "Unduh daftar saya (CSV)", saved_jobs.to_csv(state.saved),
-            f"daftar-lamaran_{datetime.now():%Y-%m-%d}.csv", "text/csv", type="primary",
-        )
-        if not edited["status"].equals(saved["status"]):
-            replace_saved(saved_jobs.update_statuses(saved, saved.assign(status=edited["status"])))
-            state.results_version += 1
-            st.rerun()
+        for job in saved.to_dict("records"):
+            render_job_card(job, "saved")
+        st.caption(f"Pilih **{saved_jobs.NEW}** untuk menghapus lowongan dari daftar.")
 
-    uploaded = st.file_uploader("Buka daftar yang pernah diunduh", type="csv", key="saved_file")
+    uploaded = st.file_uploader("Punya daftar dari kunjungan sebelumnya? Buka filenya di sini", type="csv")
     if uploaded and state.get("loaded_file") != uploaded.file_id:
         state.loaded_file = uploaded.file_id
         try:
             loaded = saved_jobs.from_csv(uploaded.getvalue())
         except ValueError as exc:
-            st.error(str(exc))
+            st.error(f"{exc} Pilih file CSV yang kamu unduh dari tab ini.")
         else:
             # Jobs already in this session are newer than the file.
-            replace_saved(saved_jobs.update_statuses(loaded, saved) if not saved.empty else loaded)
-            state.results_version += 1
+            state.saved = saved_jobs.update_statuses(loaded, saved)
             st.toast(f"{len(loaded)} lowongan dibuka dari file.")
             st.rerun()
 
@@ -299,9 +338,12 @@ st.markdown("Cari lowongan dari beberapa situs sekaligus, bandingkan gajinya den
 
 search_tab, saved_tab, guide_tab = st.tabs(["Cari lowongan", "Daftar saya", "Panduan"])
 with search_tab:
-    submitted_settings = render_search_form()
+    # After a search the form folds away, so the jobs are the first thing on a phone.
+    with st.expander("Ubah pencarian" if state.search else "Cari lowongan", expanded=state.search is None):
+        submitted_settings = render_search_form()
     if submitted_settings:
         run_search(submitted_settings)
+        st.rerun()
     render_results()
 with saved_tab:
     render_saved_list()

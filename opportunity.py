@@ -47,7 +47,7 @@ def build_research_brief(row: Mapping[str, object]) -> str:
     """Render the listing's facts and the questions that still need an answer."""
     facts = [
         ("Posisi", "title"), ("Perusahaan", "company"), ("Lokasi", "location"), ("Cara kerja", "Work Type"),
-        ("Diposting", "date_posted"), ("Gaji", "salary"), ("Upah minimum", "umk"),
+        ("Diposting (tahun-bulan-tanggal)", "date_posted"), ("Gaji", "salary"), ("Upah minimum", "umk"),
         ("Sumber", "source"), ("Link", "job_url"),
     ]
     title = _text(row, "title") or "Posisi tidak disebut"
