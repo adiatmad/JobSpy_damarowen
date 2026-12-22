@@ -36,19 +36,19 @@ def inject_custom_css():
         [data-testid="stCaptionContainer"] {
             opacity: 0.8 !important;
         }
-        .dua-card {
+        .verse-card {
             background: #f8f9fa;
             border-radius: 12px;
             padding: 20px;
             margin: 16px 0;
             border-right: 4px solid #2e7d32;
         }
-        .dua-card p {
+        .verse-card p {
             font-size: 18px;
             line-height: 1.8;
             color: #1a1a1a;
         }
-        .dua-card .attribution {
+        .verse-card .attribution {
             font-size: 14px;
             color: #555;
             font-style: italic;
@@ -57,14 +57,10 @@ def inject_custom_css():
     </style>
     """, unsafe_allow_html=True)
 
-def render_dua_cards():
-    """Menampilkan pesan penguat dan doa saat pencarian berlangsung."""
+def render_verse():
+    """Show a verse from the Quran while the search runs."""
     st.markdown("""
-    <div class="dua-card">
-        <p>"Barang siapa memperbanyak istighfar; niscaya Allah memberikan jalan keluar bagi setiap kesedihannya, kelapangan untuk setiap kesempitannya dan rizki dari arah yang tidak disangka-sangka."</p>
-        <div class="attribution">— HR. Ahmad dari Ibnu Abbas</div>
-    </div>
-    <div class="dua-card">
+    <div class="verse-card">
         <p>"Aku (Nabi Nuh) berkata (pada mereka), 'Beristighfarlah kepada Rabb kalian, sungguh Dia Maha Pengampun. Niscaya Dia akan menurunkan kepada kalian hujan yang lebat dari langit. Dan Dia akan memperbanyak harta serta anak-anakmu, juga mengadakan kebun-kebun dan sungai-sungai untukmu.'"</p>
         <div class="attribution">— QS. Nuh: 10-12</div>
     </div>

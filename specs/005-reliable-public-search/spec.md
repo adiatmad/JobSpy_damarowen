@@ -26,6 +26,8 @@ Checked in the live app and the code on 2026-12-22:
 10. The same search within 15 minutes is answered from memory, unless a board failed or a proxy was used.
 11. Common Indonesian and English job words match each other, such as "admin" and "administrasi".
 12. Text and buttons have a contrast of at least 4.5:1 in light and dark mode.
+13. One press on **Simpan** saves a job, a message confirms it, and the visitor is reminded to download the list.
+14. The guide is for job seekers, in plain Indonesian. It starts with how to read the results and names only buttons that exist.
 
 ## Decisions
 
