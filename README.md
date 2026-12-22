@@ -2,11 +2,17 @@
 
 **Search several job boards at once, compare salaries with the official minimum wage, and track your applications.** The app is in Indonesian: [jobspydamarowen.streamlit.app](https://jobspydamarowen.streamlit.app/)
 
+![Search results in the app, with one card per job. The jobs shown are made up.](docs/images/search-results.png)
+
+*The jobs in this picture are made up.*
+
 ## What it does
 
 - Searches Indeed and LinkedIn together, with JobStreet and boards for work abroad as options.
-- Removes old and duplicate listings, and puts the closest matches first.
-- Reads the salary from the job board or the description, and compares it with the 2026 minimum wage (UMK) of that city.
+- Removes old and duplicate listings, and puts the closest matches first. You can also sort by date or salary, and show only remote, hybrid or on-site jobs.
+- Matches common Indonesian and English job words. "Admin" also finds "Administrasi".
+- Shows each job as a card with its salary, a link to the original page and your status, such as *Dilamar* (applied) or *Wawancara* (interview).
+- Reads the salary from the job board or the description, and compares it with the 2026 minimum wage (UMK) of that city. A range that starts below the minimum says *Mulai di bawah UMK*.
 - Says so when a board blocks or limits the search. No results and a failed search are different things.
 - Gives direct links to the same search on JobStreet, Glints, Kalibrr and Google.
 - Keeps your list in a CSV file that you download and open again later.
@@ -17,8 +23,10 @@ The app has no accounts and no database. Your list and applications are not save
 
 ## Limits
 
-- Job boards can block or limit searches at any time. See the [test results](docs/deployment.md#which-job-boards-work-from-a-cloud-server).
+- Indeed is the most reliable source. LinkedIn works but sometimes limits searches. JobStreet blocked the live app when tested on 22 December 2026.
+- Job boards can change this at any time. See the [test results](docs/deployment.md#which-job-boards-work-from-a-cloud-server).
 - LinkedIn search results have no description, so salary is usually missing there.
+- The same search within 15 minutes shows the same results again. This keeps the number of requests low. A search where a board failed is always repeated.
 - Automated searching may be against a job board's terms. Keep searches small and personal.
 - A listing in the results is not proof that the job is real or still open. Check the original page.
 - The minimum-wage file is for 2026. Replace `umk_2026.csv` and `UMK_YEAR` in `salary.py` when the 2027 numbers are official.
@@ -31,6 +39,8 @@ Python 3.12 is recommended.
 python -m pip install -r requirements.txt
 python -m streamlit run app.py
 ```
+
+On Windows, you can double-click `bootstrap-jobspy.vbs` instead. It needs Python 3.12, and it downloads the newest version each time.
 
 Tests:
 
