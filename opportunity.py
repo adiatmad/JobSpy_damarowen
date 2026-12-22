@@ -43,80 +43,41 @@ def build_research_queries(row: Mapping[str, object]) -> list[str]:
     return queries
 
 
-def build_research_brief(row: Mapping[str, object], search_term: str = "", search_location: str = "") -> str:
-    """Render a conservative, evidence-only research brief in Markdown."""
-    title = _text(row, "title") or "Unknown role"
-    company = _text(row, "company") or "Unknown company"
-    url = _text(row, "job_url") or ""
-    source = _text(row, "site") or _text(row, "source") or "Unknown source"
-    location = _text(row, "location") or "Unknown"
-    posted = _text(row, "date_posted") or "Unknown"
-    work_type = _text(row, "Work Type") or "Unknown"
-    salary = _text(row, "Gaji Asli") or "Not stated"
-    score = _text(row, "Match Score") or "Unknown"
-    coverage = _text(row, "Evidence Coverage") or "Unknown"
-    gaps = _text(row, "Evidence Gaps") or "Not recorded"
-    why = _text(row, "Why Match") or "Not recorded"
-    description = _text(row, "description")
-
-    queries = build_research_queries(row)
-    query_lines = "\n".join(f"- `{q}`" for q in queries) or "- No query could be generated from the available fields."
-
-    evidence = [
-        f"- Role: {title}",
-        f"- Company: {company}",
-        f"- Location: {location}",
-        f"- Work type: {work_type}",
-        f"- Posted: {posted}",
-        f"- Source: {source}",
-        f"- Salary as listed: {salary}",
-        f"- Match score: {score}",
-        f"- Evidence coverage: {coverage}",
-        f"- Evidence gaps: {gaps}",
-        f"- Why match: {why}",
+def build_research_brief(row: Mapping[str, object]) -> str:
+    """Render the listing's facts and the questions that still need an answer."""
+    facts = [
+        ("Posisi", "title"), ("Perusahaan", "company"), ("Lokasi", "location"), ("Cara kerja", "Work Type"),
+        ("Diposting", "date_posted"), ("Gaji", "salary"), ("Upah minimum", "umk"),
+        ("Sumber", "source"), ("Link", "job_url"),
     ]
-
-    if search_term or search_location:
-        evidence.append(f"- Search context: {search_term or '—'} / {search_location or '—'}")
-
-    description_note = "Available" if description else "Missing from result"
-
-    return "\n".join(
-        [
-            f"# Research Pack — {title} @ {company}",
-            "",
-            "> This pack separates listing evidence from research questions. It does not verify that a vacancy is genuine, open, or a good career choice.",
-            "",
-            "## 1. Listing evidence",
-            *evidence,
-            f"- Description: {description_note}",
-            f"- Original listing: {url or 'Unavailable'}",
-            "",
-            "## 2. Questions to verify",
-            "- Is the role still active on the original source?",
-            "- Is the company hiring for this role directly, or through an intermediary/aggregator?",
-            "- What concrete team, product, customer, or operational problem does this role support?",
-            "- What evidence shows the need is current rather than a stale/reposted listing?",
-            "- What would success in the first 30–90 days be expected to change?",
-            "",
-            "## 3. Company and role research queries",
-            query_lines,
-            "",
-            "## 4. Evidence discipline",
-            "- Treat search snippets as leads, not proof.",
-            "- Prefer the original company career page, official company material, and the original job listing when verifying claims.",
-            "- Record the date and URL for any external evidence you find.",
-            "- Do not turn an absence of evidence into a claim that the company lacks something.",
-            "",
-            "## 5. High-leverage next step",
-            "1. Verify the listing and company evidence.",
-            "2. Identify one concrete business/team need supported by evidence.",
-            "3. Check whether your own experience contains a real, verifiable example relevant to that need.",
-            "4. Decide whether to apply, contact someone, or simply keep the listing in your tracker.",
-        ]
-    )
+    title = _text(row, "title") or "Posisi tidak disebut"
+    company = _text(row, "company") or "Perusahaan tidak disebut"
+    return "\n".join([
+        f"# {title} — {company}",
+        "",
+        "> Catatan ini belum membuktikan bahwa lowongannya asli atau masih dibuka.",
+        "",
+        "## Yang tertulis di lowongan",
+        *(f"- {label}: {_text(row, key) or 'Tidak disebut'}" for label, key in facts),
+        "",
+        "## Yang perlu dicek",
+        "- Apakah lowongan ini masih ada di situs resmi perusahaan?",
+        "- Apakah perusahaan merekrut langsung, atau lewat perantara?",
+        "- Apakah kamu diminta membayar? Perusahaan yang benar tidak meminta uang.",
+        "- Pengalamanmu yang mana yang paling cocok dengan kebutuhan mereka?",
+        "",
+        "## Pencarian yang bisa membantu",
+        *(f"- `{query}`" for query in build_research_queries(row)),
+        "",
+        "## Catatan saya",
+        "",
+    ])
 
 
 def build_google_research_links(row: Mapping[str, object]) -> list[tuple[str, str]]:
-    """Return human-readable Google links for optional manual research."""
-    return [(query, f"https://www.google.com/search?q={quote_plus(query)}") for query in build_research_queries(row)]
+    """Return named Google links for manual research."""
+    names = ("Halaman karier", "Posisi ini", "Berita dan produk", "Lowongan serupa")
+    queries = build_research_queries(row)
+    if len(queries) < len(names):
+        names = queries
+    return [(name, f"https://www.google.com/search?q={quote_plus(query)}") for name, query in zip(names, queries)]

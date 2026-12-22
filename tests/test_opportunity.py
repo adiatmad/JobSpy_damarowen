@@ -27,11 +27,10 @@ class ResearchPackTests(unittest.TestCase):
         self.assertEqual(queries, build_research_queries(self.ROW))
 
     def test_brief_preserves_unknowns_instead_of_inventing_them(self):
-        brief = build_research_brief(self.ROW, "management trainee", "Surabaya")
-        self.assertIn("Gaji dirahasiakan", brief)
-        self.assertIn("salary", brief)
-        self.assertIn("does not verify that a vacancy is genuine", brief)
-        self.assertIn("Verify the listing and company evidence", brief)
+        brief = build_research_brief({**self.ROW, "salary": "Tidak disebut"})
+        self.assertIn("- Gaji: Tidak disebut", brief)
+        self.assertIn("- Upah minimum: Tidak disebut", brief)
+        self.assertIn("belum membuktikan", brief)
 
     def test_google_links_are_generated_without_fetching(self):
         links = build_google_research_links(self.ROW)

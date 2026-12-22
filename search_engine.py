@@ -1,5 +1,6 @@
 """Framework-agnostic orchestration for multi-source job searches."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from time import perf_counter
@@ -18,7 +19,7 @@ from discovery import (
 from scraper import scrape_one_site_detailed
 
 SOURCE_STATUSES = {
-    "SUCCESS", "EMPTY", "BLOCKED", "RATE_LIMITED", "TIMEOUT",
+    "SUCCESS", "PARTIAL", "EMPTY", "BLOCKED", "RATE_LIMITED", "TIMEOUT",
     "PARSER_ERROR", "NETWORK_ERROR", "ERROR",
 }
 
@@ -59,10 +60,10 @@ def classify_error(error: str | None) -> str:
     text = error.lower()
     if "waktu habis" in text or "timeout" in text:
         return "TIMEOUT"
-    if any(token in text for token in ("blocked", "captcha", "forbidden", "403")):
-        return "BLOCKED"
     if any(token in text for token in ("rate limit", "429", "too many requests")):
         return "RATE_LIMITED"
+    if any(token in text for token in ("blocked", "captcha", "forbidden", "403")):
+        return "BLOCKED"
     if any(token in text for token in ("parse", "parser", "jsondecode", "keyerror")):
         return "PARSER_ERROR"
     if any(token in text for token in ("connection", "connect", "dns", "network")):
@@ -165,7 +166,7 @@ def search_sources(
     frames: list[pd.DataFrame] = []
     results: list[SourceResult] = []
 
-    for site in sites:
+    def scrape(site: str):
         started = datetime.now(timezone.utc).isoformat()
         started_clock = perf_counter()
         outcome = scrape_one_site_detailed(
@@ -173,16 +174,13 @@ def search_sources(
             country_indeed=country_indeed, results_wanted=results_wanted,
             hours_old=hours_old, proxy=proxy,
         )
-        duration_ms = int((perf_counter() - started_clock) * 1000)
+        return outcome, started, int((perf_counter() - started_clock) * 1000)
 
-        if outcome.error:
-            results.append(SourceResult(
-                source=site, status=classify_error(outcome.error), result_count=0,
-                duration_ms=duration_ms, attempts=outcome.attempts,
-                error=outcome.error, started_at=started,
-            ))
-            continue
+    # Each board is a different website, so waiting for one before the next only costs time.
+    with ThreadPoolExecutor(max_workers=max(1, len(sites))) as executor:
+        outcomes = list(executor.map(scrape, sites))
 
+    for site, (outcome, started, duration_ms) in zip(sites, outcomes):
         df = outcome.dataframe
         count = 0 if df is None else len(df)
         if count:
@@ -190,14 +188,13 @@ def search_sources(
             if "site" not in df.columns:
                 df["site"] = site
             frames.append(df)
-            status = "SUCCESS"
+        if outcome.error:
+            status = "PARTIAL" if count else classify_error(outcome.error)
         else:
-            status = "EMPTY"
-
+            status = "SUCCESS" if count else "EMPTY"
         results.append(SourceResult(
-            source=site, status=status, result_count=count,
-            duration_ms=duration_ms, attempts=outcome.attempts,
-            started_at=started,
+            source=site, status=status, result_count=count, duration_ms=duration_ms,
+            attempts=outcome.attempts, error=outcome.error, started_at=started,
         ))
 
     endpoint = searxng_url()

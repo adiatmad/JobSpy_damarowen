@@ -1,0 +1,3 @@
+[server]
+# A saved list is a small CSV file.
+maxUploadSize = 5

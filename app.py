@@ -1,374 +1,309 @@
-import urllib.parse
+"""Teman Cari Kerja: Streamlit screen. Search logic lives in the other modules."""
+
 from datetime import datetime
 
 import pandas as pd
 import streamlit as st
+from jobspy.model import Country
 
+import saved_jobs
 from guide import render_search_guide
 from intelligence import score_jobs
 from opportunity import build_google_research_links, build_research_brief
-from pipeline import categorize_work_type, deduplicate_jobs, job_fingerprint, process_job_data, validate_jobs
+from pipeline import categorize_work_type, deduplicate_jobs, process_job_data, validate_jobs
+from salary import UMK_YEAR
+from scraper import DEFAULT_SITES, INDONESIA_SITES, SOURCE_HELP, SOURCE_LABELS, SUPPORTED_SITES
 from search_engine import search_sources
-from scraper import SOURCE_HELP, SOURCE_LABELS, SUPPORTED_SITES
-from storage import ALLOWED_STATUSES, JobStore
-from utils import build_google_career_search_term, build_google_search_term, glassdoor_supports_country, inject_custom_css, render_dua_cards
+from utils import build_manual_search_links, glassdoor_supports_country, inject_custom_css, render_dua_cards
+
+AGE_OPTIONS = {"24 jam": 24, "3 hari": 72, "7 hari": 168, "14 hari": 336, "30 hari": 720, "Kapan saja": 0}
+MATCH_LABELS = {"Strong": "Tinggi", "Partial": "Sedang", "Weak": "Rendah", "Unknown": "Rendah"}
+WORK_TYPES = ["Di lokasi", "Hybrid", "Remote"]
+SOURCE_PROBLEMS = {
+    "PARTIAL": "terhenti sebelum selesai, jadi hasilnya mungkin belum lengkap",
+    "BLOCKED": "menolak permintaan dari server ini",
+    "RATE_LIMITED": "sedang membatasi pencarian. Coba lagi beberapa menit lagi",
+    "TIMEOUT": "terlalu lama menjawab",
+}
 
 st.set_page_config(page_title="Teman Cari Kerja", page_icon="🔎", layout="wide", initial_sidebar_state="collapsed")
 inject_custom_css()
 
-# Keep the UI choices aligned with adapters supported by the pinned
-# python-jobspy version. Google Jobs is a scraper source, not only a manual link.
-ALL_SITES = list(SUPPORTED_SITES)
-DEFAULT_SITES = ["indeed", "linkedin", "google"]
-store = JobStore()
-
-if "raw_jobs" not in st.session_state:
-    st.session_state.raw_jobs = pd.DataFrame()
-if "search_executed" not in st.session_state:
-    st.session_state.search_executed = False
-if "last_sources" not in st.session_state:
-    st.session_state.last_sources = []
-if "last_filter_note" not in st.session_state:
-    st.session_state.last_filter_note = ""
+state = st.session_state
+state.setdefault("jobs", pd.DataFrame())
+state.setdefault("search", None)
+state.setdefault("saved", saved_jobs.empty_list())
+# Streamlit's table editor keeps edits by row number, so its key must change with its rows.
+state.setdefault("results_version", 0)
+state.setdefault("saved_version", 0)
 
 
-def render_search_settings():
-    with st.expander("🔧 Pengaturan & Filter Pencarian", expanded=not st.session_state.search_executed):
-        col1, col2 = st.columns(2)
-        with col1:
-            search_term = st.text_input("Kata kunci / Posisi", value="Python Developer")
-            location = st.text_input("Lokasi", value="Indonesia")
-        with col2:
-            country_indeed = st.text_input("Negara Indeed/Glassdoor", value="Indonesia")
-            results_wanted = st.slider("Hasil per situs", 5, 50, 15, 5)
-            hours_old = st.number_input("Diposting dalam (jam)", min_value=0, value=72, step=24)
+def replace_saved(saved: pd.DataFrame) -> None:
+    if not saved.equals(state.saved):
+        state.saved = saved
+        state.saved_version += 1
 
-        include_unknown_dates = st.checkbox(
-            "Sertakan lowongan dengan tanggal posting tidak diketahui",
-            value=False,
-            help="Jika aktif, lowongan tanpa tanggal tetap ditampilkan meski filter usia digunakan. Ini kurang ketat untuk pencarian freshness.",
-        )
 
-        st.caption("Sumber pencarian — pilih beberapa agar cakupan tidak bergantung pada satu job board.")
-        glassdoor_ok = glassdoor_supports_country(country_indeed)
+def render_search_form() -> dict | None:
+    """Return the search settings when the visitor submits the form."""
+    with st.form("search_form"):
+        term_column, place_column, age_column = st.columns([3, 2, 1])
+        term = term_column.text_input("Posisi atau kata kunci", placeholder="Contoh: data analyst, admin, GIS")
+        location = place_column.text_input("Lokasi", value="Indonesia", help="Kota atau negara. Contoh: Surabaya.")
+        age = age_column.selectbox("Diposting dalam", list(AGE_OPTIONS), index=2)
+
         sites = []
-        cols = st.columns(4)
-        for i, site in enumerate(ALL_SITES):
-            with cols[i % len(cols)]:
-                disabled = site == "glassdoor" and not glassdoor_ok
-                checked = st.checkbox(
-                    SOURCE_LABELS[site],
-                    value=site in DEFAULT_SITES,
-                    disabled=disabled,
-                    help=SOURCE_HELP[site],
-                    key=f"site_{site}",
-                )
-                if checked and not disabled:
-                    sites.append(site)
-        st.caption(
-            "Cakupan regional berbeda: Naukri berfokus pada India, BDJobs pada Bangladesh, "
-            "dan Bayt pada Timur Tengah/Afrika Utara. Sumber yang gagal atau diblokir akan "
-            "ditampilkan terpisah di Source health; hasil kosong bukan bukti bahwa tidak ada lowongan."
+        st.caption("Cari di:")
+        for column, site in zip(st.columns(len(INDONESIA_SITES)), INDONESIA_SITES):
+            if column.checkbox(SOURCE_LABELS[site], value=site in DEFAULT_SITES, help=SOURCE_HELP[site]):
+                sites.append(site)
+
+        with st.expander("Pengaturan lain"):
+            results_wanted = st.slider("Jumlah lowongan per situs", 10, 50, 20, 10)
+            include_unknown_dates = st.checkbox("Tampilkan juga lowongan tanpa tanggal posting")
+            countries = sorted(country.value for country in Country)
+            country = st.selectbox(
+                "Negara untuk Indeed, JobStreet/SEEK dan Glassdoor", countries,
+                index=countries.index("indonesia"), format_func=str.title,
+            )
+            abroad = st.multiselect(
+                "Situs untuk kerja di luar negeri",
+                [site for site in SUPPORTED_SITES if site not in INDONESIA_SITES],
+                format_func=SOURCE_LABELS.get,
+                help="Situs ini tidak memuat lowongan di Indonesia.",
+            )
+            proxy = st.text_input(
+                "Proxy (opsional)", type="password", placeholder="http://user:pass@host:port",
+                help="Dipakai untuk pencarian ini saja dan tidak disimpan.",
+            )
+            custom_exclude = st.text_input("Kata yang dikecualikan di Google Jobs", placeholder="Contoh: magang")
+            exclude_age = st.checkbox("Kecualikan lowongan dengan batas usia di Google Jobs")
+
+        submitted = st.form_submit_button("Cari lowongan", type="primary", width="stretch")
+
+    if not submitted:
+        return None
+    if not term.strip():
+        st.error("Isi posisi atau kata kunci dulu.")
+        return None
+    if "glassdoor" in abroad and not glassdoor_supports_country(country):
+        st.warning(f"Glassdoor tidak mendukung {country.title()}, jadi dilewati.")
+        abroad.remove("glassdoor")
+    if not sites + abroad:
+        st.error("Pilih minimal satu situs.")
+        return None
+    return {
+        "term": term.strip(), "location": location.strip(), "hours_old": AGE_OPTIONS[age], "sites": sites + abroad,
+        "country": country, "results_wanted": results_wanted, "include_unknown_dates": include_unknown_dates,
+        "proxy": proxy, "custom_exclude": custom_exclude, "exclude_age": exclude_age,
+    }
+
+
+def run_search(settings: dict) -> None:
+    waiting = st.empty()
+    with waiting.container():
+        with st.spinner("Mencari lowongan. Biasanya kurang dari setengah menit..."):
+            render_dua_cards()
+            run = search_sources(
+                settings["sites"], search_term=settings["term"], location=settings["location"],
+                country_indeed=settings["country"], results_wanted=settings["results_wanted"],
+                hours_old=settings["hours_old"], proxy=settings["proxy"],
+            )
+            dated = validate_jobs(run.jobs, settings["hours_old"], include_unknown_dates=settings["include_unknown_dates"])
+            jobs = deduplicate_jobs(dated)
+            if not jobs.empty:
+                jobs["Work Type"] = jobs.apply(categorize_work_type, axis=1)
+                jobs = process_job_data(score_jobs(jobs, settings["term"], settings["location"]))
+                jobs["match"] = jobs["Relevance"].map(MATCH_LABELS)
+                jobs["source"] = jobs["site"].map(SOURCE_LABELS).fillna(jobs["site"])
+    waiting.empty()
+
+    state.jobs = jobs
+    state.search = {
+        # The proxy can hold a password, so it is not kept after the search.
+        **{key: value for key, value in settings.items() if key != "proxy"},
+        "sources": run.source_health,
+        "outside_dates": len(run.jobs) - len(dated),
+        "duplicates": len(dated) - len(jobs),
+    }
+    state.results_version += 1
+
+
+def render_source_summary(search: dict) -> None:
+    counts = [f"{SOURCE_LABELS.get(item['source'], item['source'])}: {item['result_count']}" for item in search["sources"]]
+    notes = [f"Ditemukan — {', '.join(counts)}."]
+    if search["outside_dates"]:
+        notes.append(f"{search['outside_dates']} dibuang karena tanggalnya terlalu lama atau tidak ada.")
+    if search["duplicates"]:
+        notes.append(f"{search['duplicates']} lowongan ganda digabung.")
+    st.caption(" ".join(notes))
+    for item in search["sources"]:
+        if item["status"] not in {"SUCCESS", "EMPTY"}:
+            name = SOURCE_LABELS.get(item["source"], item["source"])
+            problem = SOURCE_PROBLEMS.get(item["status"], "gagal dibaca. Ini bukan berarti tidak ada lowongan")
+            st.warning(f"**{name}** {problem}.")
+
+
+def render_manual_links(search: dict) -> None:
+    links = build_manual_search_links(
+        search["term"], search["location"], search["hours_old"], search["custom_exclude"], search["exclude_age"]
+    )
+    st.markdown("**Cari juga di:** " + " · ".join(f"[{name}]({url})" for name, url in links))
+
+
+def status_editor(frame: pd.DataFrame, columns: list[str], key: str) -> pd.DataFrame:
+    return st.data_editor(
+        frame[columns],
+        column_config={
+            "status": st.column_config.SelectboxColumn("Status", options=list(saved_jobs.STATUSES), required=True),
+            "title": st.column_config.TextColumn("Posisi", width="medium"),
+            "company": st.column_config.TextColumn("Perusahaan"),
+            "location": st.column_config.TextColumn("Lokasi"),
+            "Work Type": st.column_config.TextColumn("Cara kerja", help="'Di lokasi' berarti tidak ada keterangan remote atau hybrid."),
+            "salary": st.column_config.TextColumn("Gaji"),
+            "umk_check": st.column_config.TextColumn("Dibanding UMK", help=f"Perkiraan gaji dibanding upah minimum {UMK_YEAR} di kota itu."),
+            "date_posted": st.column_config.TextColumn("Diposting"),
+            "match": st.column_config.TextColumn("Kecocokan", help="Seberapa banyak kata kunci muncul di judul lowongan."),
+            "source": st.column_config.TextColumn("Sumber"),
+            "job_url": st.column_config.LinkColumn("Lowongan", display_text="Buka ↗"),
+        },
+        disabled=[column for column in columns if column != "status"],
+        width="stretch", hide_index=True, key=key,
+    )
+
+
+def render_job_detail(jobs: pd.DataFrame, search: dict) -> None:
+    st.subheader("Lihat satu lowongan")
+    index = st.selectbox(
+        "Pilih lowongan", list(jobs.index), label_visibility="collapsed",
+        format_func=lambda i: f"{jobs.at[i, 'title']} — {jobs.at[i, 'company']}",
+    )
+    job = jobs.loc[index]
+    st.markdown(f"**Alasan kecocokan:** {job['Why Match']}")
+    st.markdown(f"**Gaji:** {job['salary']}" + (f" ({job['umk_check'][0].lower()}{job['umk_check'][1:]})" if job["umk_check"] else ""))
+    if job["umk"]:
+        st.markdown(
+            f"**Upah minimum {UMK_YEAR}** — {job['umk']}. "
+            "[Hitung biaya hidup di Nafkah ↗](https://nafkah.adenaufal.com/)"
         )
-
-        proxy = st.text_input("Proxy opsional", placeholder="http://user:pass@host:port")
-        google_enabled = st.checkbox("✨ Buat query Google Jobs manual", value=False)
-        career_google_enabled = st.checkbox("🔎 Cari halaman karier langsung di Google", value=False)
-        career_google_remote = False
-        exclude_age, custom_exclude = False, ""
-        if google_enabled:
-            exclude_age = st.checkbox("Hilangkan kata usia", value=False)
-            custom_exclude = st.text_input("Kata kunci yang dikecualikan")
-
-        if career_google_enabled:
-            career_google_remote = st.checkbox("Tambahkan filter remote", value=False)
-
-        return {
-            "search_term": search_term, "location": location, "country_indeed": country_indeed,
-            "results_wanted": results_wanted, "hours_old": hours_old, "sites": sites,
-            "proxy": proxy, "google_enabled": google_enabled, "career_google_enabled": career_google_enabled,
-            "career_google_remote": career_google_remote, "exclude_age": exclude_age,
-            "custom_exclude": custom_exclude, "include_unknown_dates": include_unknown_dates,
-        }
+    description = job.get("description")
+    if isinstance(description, str) and description.strip():
+        with st.expander("Deskripsi lowongan"):
+            st.markdown(description)
+    else:
+        st.caption("Situs ini tidak memberikan deskripsi di hasil pencarian. Baca di halaman aslinya.")
+    open_column, download_column = st.columns(2)
+    open_column.link_button("Buka lowongan asli", job["job_url"], type="primary", width="stretch")
+    download_column.download_button(
+        "Unduh catatan riset", build_research_brief(job.to_dict()).encode("utf-8"),
+        "catatan-riset.md", "text/markdown", width="stretch",
+    )
+    st.markdown("**Periksa perusahaannya:** " + " · ".join(
+        f"[{name}]({url})" for name, url in build_google_research_links(job.to_dict())
+    ))
 
 
-def render_source_health():
-    if not st.session_state.last_sources:
+def render_results() -> None:
+    search, jobs = state.search, state.jobs
+    if search is None:
+        st.info("Isi posisi yang kamu cari, lalu tekan **Cari lowongan**.")
         return
-    with st.expander("📡 Source health", expanded=True):
-        for item in st.session_state.last_sources:
-            label = f"{item['source']} · {item['status']} · {item['result_count']} hasil · {item['duration_ms']} ms · {item['attempts']} attempt"
-            if item["status"] == "SUCCESS":
-                st.success(label)
-            elif item["status"] == "EMPTY":
-                st.warning(label)
-            else:
-                st.error(f"{label} — {item.get('error') or 'tanpa detail'}")
+    if jobs.empty:
+        st.subheader("Belum ada lowongan yang cocok")
+        render_source_summary(search)
+        st.markdown("Coba kata kunci yang lebih umum, atau pilih rentang tanggal yang lebih panjang.")
+        render_manual_links(search)
+        return
+
+    st.subheader(f"{len(jobs)} lowongan untuk “{search['term']}”")
+    render_source_summary(search)
+    render_manual_links(search)
+
+    filter_column, weak_column = st.columns(2, vertical_alignment="bottom")
+    work_types = filter_column.multiselect("Cara kerja", WORK_TYPES, default=WORK_TYPES)
+    weak_count = int((jobs["match"] == "Rendah").sum())
+    # When every result is weak, hiding them would leave an empty table.
+    show_weak = weak_count == len(jobs) or weak_count == 0 or weak_column.checkbox(
+        f"Tampilkan juga {weak_count} lowongan yang kurang cocok"
+    )
+    visible = jobs[jobs["Work Type"].isin(work_types)]
+    if not show_weak:
+        visible = visible[visible["match"] != "Rendah"]
+    if visible.empty:
+        st.info("Tidak ada lowongan dengan filter ini.")
+        return
+
+    view = f"{state.results_version}-{show_weak}-{'-'.join(work_types)}"
+    if state.get("view") != view:
+        state.view = view
+        state.view_statuses = saved_jobs.statuses_by_url(state.saved)
+    visible = visible.assign(status=visible["job_url"].map(state.view_statuses).fillna(saved_jobs.NEW))
+    columns = ["status", "job_url", "title", "company", "location", "Work Type", "salary", "date_posted", "match", "source"]
+    if (visible["umk_check"] != "").any():
+        columns.insert(7, "umk_check")
+    st.caption("Ubah **Status** untuk menyimpan lowongan ke tab **Daftar saya**.")
+    edited = status_editor(visible, columns, key=f"results-{view}")
+    replace_saved(saved_jobs.update_statuses(state.saved, visible.assign(status=edited["status"])))
+
+    st.download_button(
+        "Unduh hasil ini (CSV)",
+        saved_jobs.to_csv(visible.assign(status=edited["status"])[[*columns, "umk", "description"]]),
+        f"lowongan_{datetime.now():%Y-%m-%d_%H%M}.csv", "text/csv",
+    )
+    render_job_detail(visible, search)
+
+
+def render_saved_list() -> None:
+    saved = state.saved
+    st.subheader("Daftar saya")
+    st.warning(
+        "Daftar ini hanya ada di tab browser ini. **Unduh sebelum menutup halaman**, "
+        "lalu buka lagi filenya saat kamu kembali.", icon="💾",
+    )
+    if saved.empty:
+        st.info("Daftarmu masih kosong. Ubah Status sebuah lowongan di hasil pencarian untuk menyimpannya.")
+    else:
+        counts = saved["status"].value_counts()
+        st.caption(" · ".join(f"{status}: {counts[status]}" for status in saved_jobs.STATUSES if status in counts))
+        edited = status_editor(
+            saved, ["status", "job_url", "title", "company", "location", "salary", "date_posted", "source"],
+            key=f"saved-{state.saved_version}",
+        )
+        st.caption("Pilih status **Baru** untuk menghapus lowongan dari daftar.")
+        st.download_button(
+            "Unduh daftar saya (CSV)", saved_jobs.to_csv(state.saved),
+            f"daftar-lamaran_{datetime.now():%Y-%m-%d}.csv", "text/csv", type="primary",
+        )
+        if not edited["status"].equals(saved["status"]):
+            replace_saved(saved_jobs.update_statuses(saved, saved.assign(status=edited["status"])))
+            state.results_version += 1
+            st.rerun()
+
+    uploaded = st.file_uploader("Buka daftar yang pernah diunduh", type="csv", key="saved_file")
+    if uploaded and state.get("loaded_file") != uploaded.file_id:
+        state.loaded_file = uploaded.file_id
+        try:
+            loaded = saved_jobs.from_csv(uploaded.getvalue())
+        except ValueError as exc:
+            st.error(str(exc))
+        else:
+            # Jobs already in this session are newer than the file.
+            replace_saved(saved_jobs.update_statuses(loaded, saved) if not saved.empty else loaded)
+            state.results_version += 1
+            st.toast(f"{len(loaded)} lowongan dibuka dari file.")
+            st.rerun()
 
 
 st.title("🔎 Teman Cari Kerja")
-st.caption("Cari lowongan, validasi bukti, bandingkan konteks finansial, dan simpan histori—bukan sekadar scraper.")
+st.markdown("Cari lowongan dari beberapa situs sekaligus, bandingkan gajinya dengan upah minimum, dan catat lamaranmu.")
 
-tab_search, tab_guide, tab_history = st.tabs(["🔍 Cari Pekerjaan", "📖 Panduan Pencarian", "🧠 Job Memory"])
-
-with tab_search:
-    settings = render_search_settings()
-    if st.button("🔍 Cari Pekerjaan", type="primary", use_container_width=True):
-        if not settings["sites"]:
-            st.error("Pilih minimal satu situs pekerjaan.")
-            st.stop()
-
-        render_dua_cards()
-        status_area = st.empty()
-        status_area.info("⏳ Menjalankan search engine…")
-        run = search_sources(
-            settings["sites"], search_term=settings["search_term"], location=settings["location"],
-            country_indeed=settings["country_indeed"], results_wanted=settings["results_wanted"],
-            hours_old=settings["hours_old"], proxy=settings["proxy"],
-        )
-        status_area.empty()
-        st.session_state.last_sources = run.source_health
-
-        before_count = len(run.jobs)
-        jobs = validate_jobs(run.jobs, settings["hours_old"], include_unknown_dates=settings["include_unknown_dates"])
-        after_freshness = len(jobs)
-        jobs = deduplicate_jobs(jobs)
-        after_dedup = len(jobs)
-
-        if not jobs.empty:
-            jobs["Work Type"] = jobs.apply(categorize_work_type, axis=1)
-            jobs["job_fingerprint"] = jobs.apply(job_fingerprint, axis=1)
-            statuses = store.get_application_statuses(jobs["job_url"].tolist())
-            jobs = score_jobs(jobs, settings["search_term"], settings["location"])
-            jobs = process_job_data(jobs)
-            jobs["application_status"] = jobs["job_url"].map(statuses).fillna("new")
-
-            # Persist after scoring so the current result set is not used to alter ranking.
-            store.upsert_jobs(jobs)
-            store.record_search(settings["search_term"], settings["location"], jobs, run.sources)
-
-        st.session_state.raw_jobs = jobs
-        st.session_state.search_executed = not jobs.empty
-        st.session_state.last_filter_note = f"{before_count} hasil mentah → {after_freshness} lolos freshness → {after_dedup} lowongan unik"
-        if jobs.empty:
-            st.warning("Tidak ada lowongan valid ditemukan. Lihat Source health untuk membedakan EMPTY dari BLOCKED/TIMEOUT.")
-
-    render_source_health()
-
-    if st.session_state.search_executed and not st.session_state.raw_jobs.empty:
-        jobs = st.session_state.raw_jobs.copy()
-        st.success(f"✅ {len(jobs)} lowongan unik setelah normalisasi dan deduplikasi.")
-        if st.session_state.last_filter_note:
-            st.caption(st.session_state.last_filter_note)
-        st.info("💡 **Acuan finansial:** data UMR & estimasi biaya hidup berasal dari **Nafkah**. Gunakan sebagai pembanding, bukan angka gaji pasti.")
-        st.markdown("[Buka Nafkah untuk simulasi biaya hidup ↗](https://nafkah.adenaufal.com/)")
-
-        col1, col2, col3 = st.columns(3)
-        with col1:
-            filter_work = st.multiselect("Jenis kerja", ["Remote", "Hybrid", "On-site"], default=["Remote", "Hybrid", "On-site"])
-        with col2:
-            min_score = st.slider("Minimum Match Score", 0, 100, 30, 5)
-        with col3:
-            relevance_filter = st.multiselect("Relevance", ["Strong", "Partial", "Weak"], default=["Strong", "Partial"])
-
-        jobs = jobs[jobs["Work Type"].isin(filter_work)]
-        jobs = jobs[jobs["Match Score"] >= min_score]
-        if relevance_filter:
-            jobs = jobs[jobs["Relevance"].isin(relevance_filter)]
-
-        display_cols = [
-            "application_status", "Match Score", "Relevance", "Evidence Coverage", "Evidence Gaps", "Location Match", "Why Match", "date_posted", "title", "company",
-            "Lokasi & Gaji", "Acuan Finansial", "Financial Signal", "Info UMR", "Est. Biaya Hidup", "Work Type",
-            "location", "job_url",
-        ]
-        display_cols = [c for c in display_cols if c in jobs.columns]
-        edited = st.data_editor(
-            jobs[display_cols],
-            column_config={
-                "application_status": st.column_config.SelectboxColumn("Status", options=sorted(ALLOWED_STATUSES)),
-                "Match Score": st.column_config.NumberColumn("Match", min_value=0, max_value=100, format="%d"),
-                "Evidence Coverage": st.column_config.NumberColumn("Evidence %", min_value=0, max_value=100, format="%d%%"),
-                "job_url": st.column_config.LinkColumn("Lamaran", display_text="Buka ↗"),
-                "Acuan Finansial": st.column_config.TextColumn("Biaya Hidup (Nafkah)"),
-                "Financial Signal": st.column_config.TextColumn("Financial"),
-            },
-            use_container_width=True, hide_index=True, key="job_tracker_editor",
-        )
-
-        if edited is not None and "application_status" in edited.columns:
-            for original_url, new_status in zip(jobs["job_url"], edited["application_status"]):
-                old_status = store.get_application_statuses([original_url]).get(original_url, "new")
-                if new_status != old_status:
-                    store.update_application_status(original_url, new_status)
-            st.session_state.raw_jobs.loc[jobs.index, "application_status"] = edited["application_status"].values
-
-        export = process_job_data(st.session_state.raw_jobs.copy())
-        export_cols = [
-            "application_status", "Match Score", "Relevance", "Evidence Coverage", "Evidence Gaps", "Location Match", "Why Match", "date_posted", "title", "company",
-            "location", "Work Type", "Gaji Asli", "Info UMR", "Est. Biaya Hidup", "Acuan Finansial", "Financial Signal",
-            "job_url", "description",
-        ]
-        export = export[[c for c in export_cols if c in export.columns]]
-        csv = export.to_csv(index=False).encode("utf-8-sig")
-        stamp = datetime.now().strftime("%Y-%b-%d_%H%M")
-        keyword = settings["search_term"].strip().replace(" ", "_") or "SemuaPosisi"
-        st.download_button("📥 Download tracker CSV", csv, f"Tracker_{keyword}_{stamp}.csv", "text/csv", use_container_width=True)
-
-        with st.expander("🎯 Research Pack — telusuri satu lowongan", expanded=False):
-            st.caption("Terinspirasi workflow evidence-first: pisahkan fakta listing dari pertanyaan riset. Tidak memakai LLM dan tidak melakukan outreach otomatis.")
-            if jobs.empty:
-                st.info("Tidak ada hasil yang lolos filter saat ini.")
-            else:
-                research_options = {}
-                for idx, row in jobs.iterrows():
-                    label = f"{row.get('title', 'Unknown role')} — {row.get('company', 'Unknown company')}"
-                    research_options[label] = idx
-                selected_label = st.selectbox("Pilih lowongan", list(research_options))
-                selected_row = jobs.loc[research_options[selected_label]].to_dict()
-                brief = build_research_brief(selected_row, settings["search_term"], settings["location"])
-                st.markdown(brief)
-                links = build_google_research_links(selected_row)
-                if links:
-                    st.markdown("**Query riset manual:**")
-                    for query, url in links:
-                        st.markdown(f"- [{query}]({url})")
-                research_stamp = datetime.now().strftime("%Y-%b-%d_%H%M")
-                safe_title = "".join(ch if ch.isalnum() else "_" for ch in str(selected_row.get("title", "job"))).strip("_")[:60] or "job"
-                st.download_button(
-                    "📥 Download Research Pack (.md)",
-                    brief.encode("utf-8"),
-                    f"ResearchPack_{safe_title}_{research_stamp}.md",
-                    "text/markdown",
-                    use_container_width=True,
-                )
-
-        if settings["google_enabled"]:
-            query = build_google_search_term(
-                search_term=settings["search_term"], location=settings["location"], hours_old=settings["hours_old"],
-                exclude_age=settings["exclude_age"], custom_exclude=settings["custom_exclude"],
-            )
-            st.code(query, language="text")
-            encoded_q = urllib.parse.quote(query)
-            st.markdown(f"[🔗 Buka Google Jobs](https://www.google.com/search?q={encoded_q}&ibp=htl;jobs)")
-
-        if settings["career_google_enabled"]:
-            career_query = build_google_career_search_term(search_term=settings["search_term"], location=settings["location"], remote=settings["career_google_remote"])
-            st.markdown("**🔎 Query Google — halaman karier langsung**")
-            st.code(career_query, language="text")
-            career_encoded_q = urllib.parse.quote(career_query)
-            st.markdown(f"[🔗 Buka pencarian Google](https://www.google.com/search?q={career_encoded_q})")
-
-with tab_guide:
+search_tab, saved_tab, guide_tab = st.tabs(["Cari lowongan", "Daftar saya", "Panduan"])
+with search_tab:
+    submitted_settings = render_search_form()
+    if submitted_settings:
+        run_search(submitted_settings)
+    render_results()
+with saved_tab:
+    render_saved_list()
+with guide_tab:
     render_search_guide()
-
-with tab_history:
-    st.subheader("🧠 Job Memory")
-    history = store.load_jobs()
-    if history.empty:
-        st.info("Belum ada job tersimpan. Jalankan pencarian pertama.")
-    else:
-        metrics = st.columns(4)
-        metrics[0].metric("Tersimpan", len(history))
-        metrics[1].metric("Shortlisted", int((history.application_status == "shortlisted").sum()))
-        metrics[2].metric("Applied", int((history.application_status == "applied").sum()))
-        metrics[3].metric("Interview", int((history.application_status == "interview").sum()))
-
-        st.subheader("🔎 Search Job Memory")
-        st.caption("Retrieval searches historical evidence lexically. It does not change Match Score or prove that a vacancy is active.")
-        memory_mode = st.radio(
-            "Mode",
-            ["Keyword retrieval", "Company history"],
-            horizontal=True,
-            label_visibility="collapsed",
-        )
-        if memory_mode == "Keyword retrieval":
-            memory_query = st.text_input(
-                "Cari role, skill, company, lokasi, atau deskripsi",
-                placeholder="contoh: GIS Python remote",
-                key="memory_query",
-            )
-            filter_cols = st.columns(3)
-            with filter_cols[0]:
-                memory_company = st.selectbox(
-                    "Company (exact)",
-                    ["Semua"] + sorted(history["company"].dropna().astype(str).loc[lambda s: s.str.strip() != ""].unique().tolist()),
-                    key="memory_company",
-                )
-            with filter_cols[1]:
-                memory_source = st.selectbox(
-                    "Source",
-                    ["Semua"] + sorted(history["source"].dropna().astype(str).loc[lambda s: s.str.strip() != ""].unique().tolist()),
-                    key="memory_source",
-                )
-            with filter_cols[2]:
-                memory_status = st.selectbox(
-                    "Status",
-                    ["Semua"] + sorted(history["application_status"].dropna().astype(str).unique().tolist()),
-                    key="memory_status",
-                )
-
-            if memory_query.strip():
-                memory_result = store.search_memory(
-                    memory_query,
-                    limit=20,
-                    company=None if memory_company == "Semua" else memory_company,
-                    source=None if memory_source == "Semua" else memory_source,
-                    application_status=None if memory_status == "Semua" else memory_status,
-                )
-                st.caption(
-                    f"Showing {memory_result['shown_count']} of {memory_result['total_count']} matching records"
-                )
-                memory_df = memory_result["results"]
-                if memory_df.empty:
-                    st.info("Tidak ada record yang cocok dengan query dan filter.")
-                else:
-                    memory_cols = [
-                        "retrieval_rank", "title", "company", "location", "source",
-                        "application_status", "seen_count", "last_seen_at", "job_url",
-                    ]
-                    st.dataframe(
-                        memory_df[[c for c in memory_cols if c in memory_df.columns]],
-                        column_config={
-                            "retrieval_rank": st.column_config.NumberColumn("Retrieval rank"),
-                            "job_url": st.column_config.LinkColumn("Link", display_text="Buka ↗"),
-                        },
-                        use_container_width=True,
-                        hide_index=True,
-                    )
-        else:
-            company_options = sorted(
-                history["company"].dropna().astype(str).loc[lambda s: s.str.strip() != ""].unique().tolist()
-            )
-            if not company_options:
-                st.info("Belum ada company yang tersimpan.")
-            else:
-                selected_company = st.selectbox("Pilih company (exact match)", company_options, key="memory_history_company")
-                company_result = store.get_company_history(selected_company, limit=50)
-                st.caption(
-                    f"Showing {company_result['shown_count']} of {company_result['total_count']} records for "
-                    f"exact company match: {selected_company}"
-                )
-                company_df = company_result["results"]
-                company_cols = [
-                    "title", "location", "source", "date_posted", "application_status",
-                    "seen_count", "first_seen_at", "last_seen_at", "job_url",
-                ]
-                st.dataframe(
-                    company_df[[c for c in company_cols if c in company_df.columns]],
-                    column_config={"job_url": st.column_config.LinkColumn("Link", display_text="Buka ↗")},
-                    use_container_width=True,
-                    hide_index=True,
-                )
-
-        memory_meta = store.describe_memory()
-        st.caption(
-            f"Memory: {memory_meta['records']} records · {memory_meta['indexed_records']} indexed · "
-            f"fields: {', '.join(memory_meta['searchable_fields'])}"
-        )
-        history_cols = [
-            "application_status", "seen_count", "title", "company", "location", "source",
-            "first_seen_at", "last_seen_at", "job_url",
-        ]
-        st.dataframe(history[[c for c in history_cols if c in history.columns]], column_config={"job_url": st.column_config.LinkColumn("Link", display_text="Buka ↗")}, use_container_width=True, hide_index=True)
-        st.subheader("📡 Recent source health")
-        st.dataframe(store.load_source_health(), use_container_width=True, hide_index=True)

@@ -34,73 +34,37 @@ def test_search_sources_records_success_and_empty_and_attempts(monkeypatch):
     assert result.sources[0].attempts == 1
 
 
-def test_job_store_round_trip_and_seen_count(tmp_path):
-    from storage import JobStore
+def test_blocked_board_is_reported_and_partial_results_are_kept(monkeypatch):
+    blocked = "response status code 403 (blocked: use a proxy)"
+    limited = "response status code 429 (blocked: use a proxy)"
+    outcomes = {
+        "seek": ScrapeResult(None, blocked, 1),
+        "linkedin": ScrapeResult(pd.DataFrame([{"title": "A", "job_url": "https://x/1"}]), limited, 1),
+        "indeed": ScrapeResult(None, limited, 1),
+    }
+    monkeypatch.setattr(search_engine, "scrape_one_site_detailed", lambda **kwargs: outcomes[kwargs["site"]])
 
-    store = JobStore(tmp_path / "jobs.sqlite3")
-    jobs = pd.DataFrame([{
-        "job_url": "https://example.com/1", "job_fingerprint": "gis analyst|example|jakarta",
-        "title": "GIS Analyst", "company": "Example", "location": "Jakarta",
-        "date_posted": "2026-09-13", "site": "indeed", "description": "Remote role", "Work Type": "Remote",
-    }])
+    result = search_engine.search_sources(
+        list(outcomes), search_term="A", location="", country_indeed="indonesia", results_wanted=10, hours_old=72,
+    )
 
-    assert store.upsert_jobs(jobs) == 1
-    assert store.upsert_jobs(jobs) == 1
-    loaded = store.load_jobs()
-    assert len(loaded) == 1
-    assert loaded.iloc[0]["application_status"] == "new"
-    assert loaded.iloc[0]["seen_count"] == 2
-    assert loaded.iloc[0]["job_fingerprint"] == "gis analyst|example|jakarta"
-
-    store.update_application_status("https://example.com/1", "shortlisted")
-    assert store.load_jobs().iloc[0]["application_status"] == "shortlisted"
+    assert [item.status for item in result.sources] == ["BLOCKED", "PARTIAL", "RATE_LIMITED"]
+    assert len(result.jobs) == 1
 
 
+def test_scraper_reads_errors_that_jobspy_does_not_raise(monkeypatch):
+    import scraper
 
-def test_job_store_sparse_reingest_preserves_richer_fields_and_status(tmp_path):
-    from storage import JobStore
+    def fake_scrape_jobs(**kwargs):
+        calls.append(kwargs)
+        frame = pd.DataFrame(rows)
+        frame.attrs = {"errors": {"seek": "response status code 403 (blocked: use a proxy)"}, "warnings": {}}
+        return frame
 
-    store = JobStore(tmp_path / "jobs.sqlite3")
-    original = pd.DataFrame([{
-        "job_url": "https://example.com/2",
-        "job_fingerprint": "gis analyst|example|jakarta",
-        "title": "GIS Analyst",
-        "company": "Example",
-        "location": "Jakarta",
-        "date_posted": "2026-10-17",
-        "site": "indeed",
-        "description": "A detailed description",
-        "Work Type": "Remote",
-    }])
-    sparse = pd.DataFrame([{
-        "job_url": "https://example.com/2",
-        "job_fingerprint": pd.NA,
-        "title": pd.NA,
-        "company": " ",
-        "location": pd.NA,
-        "date_posted": None,
-        "site": "linkedin",
-        "description": pd.NA,
-        "Work Type": pd.NA,
-    }])
-
-    assert store.upsert_jobs(original) == 1
-    store.update_application_status("https://example.com/2", "shortlisted")
-    assert store.upsert_jobs(sparse) == 1
-
-    row = store.load_jobs().iloc[0]
-    assert row["title"] == "GIS Analyst"
-    assert row["company"] == "Example"
-    assert row["location"] == "Jakarta"
-    assert row["date_posted"] == "2026-10-17"
-    assert row["description"] == "A detailed description"
-    assert row["work_type"] == "Remote"
-    assert row["source"] == "linkedin"
-    assert row["application_status"] == "shortlisted"
-    assert row["seen_count"] == 2
-    assert row["job_fingerprint"] == "gis analyst|example|jakarta"
-
-    memory = store.search_memory("GIS Analyst")
-    assert memory["total_count"] == 1
-    assert memory["results"].iloc[0]["title"] == "GIS Analyst"
-    assert store.describe_memory()["index_in_sync"] is True
+    monkeypatch.setattr(scraper, "scrape_jobs", fake_scrape_jobs)
+    for rows, has_frame in (([], False), ([{"title": "A"}], True)):
+        calls = []
+        outcome = scraper.scrape_one_site_detailed("seek", "A", "", "indonesia", 10, 72)
+        assert "403" in outcome.error
+        assert (outcome.dataframe is not None) is has_frame
+        assert len(calls) == 1, "a blocked board must not be asked again"
