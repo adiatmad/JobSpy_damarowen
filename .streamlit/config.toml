@@ -1,0 +1,10 @@
+[server]
+# A saved list is a small CSV file.
+maxUploadSize = 5
+
+# White button text on this green has a contrast above 4.5:1 in both modes.
+[theme.light]
+primaryColor = "#1F7D5F"
+
+[theme.dark]
+primaryColor = "#1F7D5F"

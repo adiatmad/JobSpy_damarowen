@@ -14,34 +14,40 @@ from utils import is_permanent_block
 SUPPORTED_SITES = (
     "indeed",
     "linkedin",
-    "google",
-    "zip_recruiter",
+    "seek",
     "glassdoor",
+    "zip_recruiter",
     "bayt",
     "naukri",
     "bdjobs",
+    "hellowork",
 )
+# Boards that list jobs in Indonesia. The others are for searches abroad.
+INDONESIA_SITES = ("indeed", "linkedin", "seek")
+DEFAULT_SITES = ("indeed", "linkedin")
 
 SOURCE_LABELS = {
     "indeed": "Indeed",
     "linkedin": "LinkedIn",
-    "google": "Google Jobs",
-    "zip_recruiter": "ZipRecruiter",
+    "seek": "JobStreet / SEEK",
     "glassdoor": "Glassdoor",
-    "bayt": "Bayt (Middle East)",
+    "zip_recruiter": "ZipRecruiter (AS & Kanada)",
+    "bayt": "Bayt (Timur Tengah)",
     "naukri": "Naukri (India)",
     "bdjobs": "BDJobs (Bangladesh)",
+    "hellowork": "HelloWork (Prancis)",
 }
 
 SOURCE_HELP = {
-    "indeed": "Broad job board; country coverage depends on the selected Indeed country.",
-    "linkedin": "Broad professional network; availability and blocking can vary.",
-    "google": "Google Jobs discovery through JobSpy. Uses a dedicated query built from your role and location.",
-    "zip_recruiter": "General job board with stronger coverage in the United States.",
-    "glassdoor": "Jobs and company listings; country availability is limited by JobSpy's country support.",
-    "bayt": "Job board with a focus on the Middle East and North Africa.",
-    "naukri": "India-focused job board.",
-    "bdjobs": "Bangladesh-focused job board.",
+    "indeed": "Cepat, dan sering mencantumkan gaji.",
+    "linkedin": "Banyak lowongan, tetapi kadang membatasi pencarian. Deskripsi hanya ada di halaman aslinya.",
+    "seek": "Memblokir server cloud saat diuji pada 22 Desember 2026. Bisa dicoba dengan proxy atau di komputer sendiri.",
+    "glassdoor": "Hanya untuk beberapa negara. Indonesia tidak didukung.",
+    "zip_recruiter": "Hanya lowongan di Amerika Serikat dan Kanada.",
+    "bayt": "Fokus Timur Tengah dan Afrika Utara.",
+    "naukri": "Fokus India.",
+    "bdjobs": "Fokus Bangladesh.",
+    "hellowork": "Fokus Prancis.",
 }
 
 MAX_RETRIES = 2
@@ -69,21 +75,12 @@ def build_kwargs_for_site(
     kwargs = dict(site_name=[site], results_wanted=results_wanted, verbose=0)
     if location and location.strip():
         kwargs["location"] = location.strip()
-    if site in ("indeed", "glassdoor"):
+    if site in ("indeed", "glassdoor", "seek"):
         kwargs["country_indeed"] = country_indeed
     if hours_old and hours_old > 0:
         kwargs["hours_old"] = int(hours_old)
     if search_term and search_term.strip():
         kwargs["search_term"] = search_term.strip()
-    if site == "google":
-        # JobSpy documents google_search_term as Google's filtering input;
-        # passing only search_term can produce overly broad or mismatched results.
-        query = search_term.strip() or "jobs"
-        if not query.lower().endswith("jobs"):
-            query += " jobs"
-        if location and location.strip():
-            query += f" near {location.strip()}"
-        kwargs["google_search_term"] = query
     if proxy and proxy.strip():
         kwargs["proxies"] = [proxy.strip()]
     return kwargs
@@ -115,7 +112,12 @@ def scrape_one_site_detailed(
         try:
             df = future.result(timeout=PER_SITE_TIMEOUT_SECONDS)
             executor.shutdown(wait=False, cancel_futures=False)
-            return ScrapeResult(df, None, attempt)
+            # JobSpy 1.2+ never raises for a blocked board. It reports the reason here.
+            last_error = (df.attrs.get("errors") or {}).get(site)
+            if not last_error or not df.empty:
+                return ScrapeResult(df, last_error, attempt)
+            if is_permanent_block(last_error):
+                return ScrapeResult(None, last_error, attempt)
         except FutureTimeoutError:
             last_error = f"waktu habis ({PER_SITE_TIMEOUT_SECONDS} detik)"
             executor.shutdown(wait=False, cancel_futures=True)
@@ -124,36 +126,9 @@ def scrape_one_site_detailed(
             last_error = str(exc)
             executor.shutdown(wait=False, cancel_futures=True)
             if is_permanent_block(last_error):
-                break
+                return ScrapeResult(None, last_error, attempt)
 
         if attempt < MAX_RETRIES:
             time.sleep(RETRY_DELAY_SECONDS)
 
     return ScrapeResult(None, last_error, MAX_RETRIES if last_error else 0)
-
-
-def scrape_one_site(
-    site: str,
-    search_term: str,
-    location: str,
-    country_indeed: str,
-    results_wanted: int,
-    hours_old: int,
-    proxy: str = None,
-) -> tuple[pd.DataFrame | None, str | None]:
-    """Backward-compatible two-value adapter."""
-    result = scrape_one_site_detailed(
-        site=site,
-        search_term=search_term,
-        location=location,
-        country_indeed=country_indeed,
-        results_wanted=results_wanted,
-        hours_old=hours_old,
-        proxy=proxy,
-    )
-    return result.dataframe, result.error
-
-
-def scrape_one_site_cached(*args, **kwargs):
-    """Backward-compatible entry point for older callers."""
-    return scrape_one_site(*args, **kwargs)

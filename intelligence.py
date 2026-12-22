@@ -17,6 +17,32 @@ KNOWN_CITIES = (
 )
 
 
+# Job titles in Indonesia mix both languages, so these words count as the same.
+SAME_MEANING = (
+    {"admin", "administrasi", "administration", "administrator", "administrative"},
+    {"accounting", "accountant", "akuntansi", "akuntan"},
+    {"developer", "programmer", "pengembang"},
+    {"driver", "sopir", "supir", "pengemudi"},
+    {"engineer", "insinyur"},
+    {"finance", "keuangan"},
+    {"gis", "geospatial", "geospasial"},
+    {"intern", "internship", "magang"},
+    {"marketing", "pemasaran"},
+    {"nurse", "perawat"},
+    {"sales", "penjualan"},
+    {"teacher", "guru", "pengajar"},
+    {"warehouse", "gudang"},
+)
+
+
+def _matching_words(wanted: set[str], found: set[str]) -> int:
+    """Count wanted words that appear in the text, in either language."""
+    return sum(
+        any(word in found for word in next((group for group in SAME_MEANING if token in group), {token}))
+        for token in wanted
+    )
+
+
 def _tokens(value: str) -> set[str]:
     return {
         token
@@ -70,11 +96,11 @@ def _freshness_points(age_hours) -> tuple[int, str | None]:
         return 0, None
     age = float(age_hours)
     if age <= 24:
-        return 10, "baru (<24 jam)"
+        return 10, "diposting dalam 24 jam"
     if age <= 72:
-        return 7, "baru (<72 jam)"
+        return 7, "diposting dalam 3 hari"
     if age <= 168:
-        return 3, "masih baru (<7 hari)"
+        return 3, "diposting dalam 7 hari"
     return 0, None
 
 
@@ -83,35 +109,12 @@ def _relevance(title_hits: int, description_hits: int, query_tokens: set[str]) -
         return "Unknown", 0, None
     coverage = title_hits / len(query_tokens)
     if title_hits == len(query_tokens):
-        return "Strong", 55, "keyword lengkap di judul"
+        return "Strong", 55, "semua kata kunci ada di judul"
     if title_hits > 0:
-        return "Partial", max(20, int(coverage * 55)), "sebagian keyword di judul"
+        return "Partial", max(20, int(coverage * 55)), "sebagian kata kunci ada di judul"
     if description_hits > 0:
-        return "Weak", min(15, int((description_hits / len(query_tokens)) * 15)), "keyword muncul di deskripsi"
+        return "Weak", min(15, int((description_hits / len(query_tokens)) * 15)), "kata kunci hanya ada di deskripsi"
     return "Weak", 0, None
-
-
-def _has_salary_evidence(description: str) -> bool:
-    if not description or pd.isna(description):
-        return False
-    text = str(description)
-    patterns = (r"\\b\\d{1,2}\\s?(?:-|–|sampai)\\s?\\d{1,2}\\s?(?:juta|jt)\\b", r"(?:rp|idr)\\s?[\\d\\.\\,]+")
-    return any(re.search(pattern, text, re.IGNORECASE) for pattern in patterns)
-
-
-def evidence_quality(row) -> tuple[int, str]:
-    """Measure listing completeness without treating completeness as truth."""
-    checks = [
-        ("title", bool(str(row.get("title", "")).strip())),
-        ("company", bool(str(row.get("company", "")).strip())),
-        ("location", bool(str(row.get("location", "")).strip())),
-        ("date", str(row.get("date_posted", "Unknown")).strip().lower() not in {"", "unknown", "nan"}),
-        ("description", len(str(row.get("description", "")).strip()) >= 80),
-        ("salary", _has_salary_evidence(row.get("description", ""))),
-    ]
-    score = round(sum(ok for _, ok in checks) / len(checks) * 100)
-    gaps = [label for label, ok in checks if not ok]
-    return score, ("; ".join(gaps) if gaps else "lengkap")
 
 
 def score_jobs(df: pd.DataFrame, search_term: str, location: str = "") -> pd.DataFrame:
@@ -121,15 +124,14 @@ def score_jobs(df: pd.DataFrame, search_term: str, location: str = "") -> pd.Dat
     result = df.copy()
     query_tokens = _tokens(search_term)
     scores, reasons, relevance_labels, location_labels = [], [], [], []
-    evidence_scores, evidence_gaps = [], []
 
     for _, row in result.iterrows():
         title_tokens = _tokens(row.get("title", ""))
         description_tokens = _tokens(row.get("description", ""))
         location_match, location_mismatch = _location_matches(location, row.get("location", ""))
         freshness, freshness_reason = _freshness_points(row.get("posted_age_hours", pd.NA))
-        title_hits = len(query_tokens & title_tokens)
-        description_hits = len(query_tokens & description_tokens)
+        title_hits = _matching_words(query_tokens, title_tokens)
+        description_hits = _matching_words(query_tokens, description_tokens)
         relevance, relevance_points, relevance_reason = _relevance(title_hits, description_hits, query_tokens)
         score = relevance_points
         why = []
@@ -159,18 +161,13 @@ def score_jobs(df: pd.DataFrame, search_term: str, location: str = "") -> pd.Dat
             why.append("remote")
 
         scores.append(max(0, min(100, score)))
-        evidence_score, evidence_gap = evidence_quality(row)
-        evidence_scores.append(evidence_score)
-        evidence_gaps.append(evidence_gap)
-        reasons.append("; ".join(why) if why else "bukti kecocokan terbatas")
+        reasons.append("; ".join(why) if why else "kata kunci tidak ditemukan")
         relevance_labels.append(relevance)
 
     result["Match Score"] = scores
     result["Relevance"] = relevance_labels
     result["Why Match"] = reasons
     result["Location Match"] = location_labels
-    result["Evidence Coverage"] = evidence_scores
-    result["Evidence Gaps"] = evidence_gaps
 
     # Unit callers and discovery sources may omit date_posted. Sort only on
     # evidence fields that are actually present instead of requiring a schema
