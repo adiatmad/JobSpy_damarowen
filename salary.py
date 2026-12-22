@@ -37,6 +37,9 @@ class Salary:
 
     text: str
     monthly_idr: float | None
+    # The ends of the listed range; None when the listing does not name that end.
+    lowest: float | None = None
+    highest: float | None = None
 
 
 def _is_number(value) -> bool:
@@ -62,7 +65,7 @@ def format_rupiah(amount: float) -> str:
 
 def _from_amounts(low: float, high: float) -> Salary:
     text = format_rupiah(low) if low == high else f"{format_rupiah(low)} – {format_rupiah(high)}"
-    return Salary(text, (low + high) / 2)
+    return Salary(text, (low + high) / 2, low, high)
 
 
 def _from_description(description) -> Salary | None:
@@ -104,7 +107,8 @@ def find_salary(row) -> Salary | None:
         if low is not None and high is not None:
             return _from_amounts(low / months, high / months)
         prefix, amount = ("Mulai ", low) if low is not None else ("Hingga ", high)
-        return Salary(prefix + format_rupiah(amount / months), amount / months)
+        monthly = amount / months
+        return Salary(prefix + format_rupiah(monthly), monthly, *((monthly, None) if low is not None else (None, monthly)))
 
     unit = {"hourly": "jam", "daily": "hari", "weekly": "minggu", "monthly": "bulan", "yearly": "tahun"}.get(interval)
     amounts = " – ".join(f"{amount:,.0f}" for amount in dict.fromkeys((low, high)) if amount is not None)
@@ -148,10 +152,14 @@ def find_umk(location) -> dict | None:
 
 
 def compare_with_umk(salary: Salary | None, location) -> str:
-    """One short line for the results table; empty when there is nothing to compare."""
+    """One short line for the job card; empty when the listing does not say enough to compare."""
     umk = find_umk(location)
     if not salary or salary.monthly_idr is None or not umk:
         return ""
-    if salary.monthly_idr < umk["umk"]:
+    if salary.highest is not None and salary.highest < umk["umk"]:
         return "Di bawah UMK"
-    return "Di atas UMK" if salary.monthly_idr > umk["umk"] else "Setara UMK"
+    if salary.lowest is None:
+        return ""
+    if salary.lowest < umk["umk"]:
+        return "Mulai di bawah UMK"
+    return "Setara UMK" if salary.lowest == salary.highest == umk["umk"] else "Di atas UMK"

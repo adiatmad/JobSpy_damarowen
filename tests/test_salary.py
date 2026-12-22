@@ -49,9 +49,22 @@ def test_unknown_location_has_no_umk():
         assert find_umk(location) is None
 
 
-def test_umk_comparison():
-    assert compare_with_umk(find_salary({"description": "Gaji 4-5 juta"}), "Jakarta") == "Di bawah UMK"
-    assert compare_with_umk(find_salary({"description": "Gaji 8-9 juta"}), "Jakarta") == "Di atas UMK"
+# The minimum wage in Jakarta for 2026 is Rp 5,729,876.
+@pytest.mark.parametrize("row, expected", [
+    ({"description": "Gaji 4-5 juta"}, "Di bawah UMK"),
+    ({"description": "Gaji 8-9 juta"}, "Di atas UMK"),
+    ({"description": "Gaji 5-9 juta"}, "Mulai di bawah UMK"),
+    ({"description": "Gaji Rp 5.729.876"}, "Setara UMK"),
+    ({"min_amount": 4_000_000, "currency": "IDR", "interval": "monthly"}, "Mulai di bawah UMK"),
+    ({"min_amount": 8_000_000, "currency": "IDR", "interval": "monthly"}, "Di atas UMK"),
+    ({"max_amount": 5_000_000, "currency": "IDR", "interval": "monthly"}, "Di bawah UMK"),
+    ({"max_amount": 9_000_000, "currency": "IDR", "interval": "monthly"}, ""),
+])
+def test_umk_comparison(row, expected):
+    assert compare_with_umk(find_salary(row), "Jakarta") == expected
+
+
+def test_no_salary_has_no_umk_comparison():
     assert compare_with_umk(None, "Jakarta") == ""
 
 

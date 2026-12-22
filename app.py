@@ -20,6 +20,7 @@ from utils import build_manual_search_links, glassdoor_supports_country, inject_
 AGE_OPTIONS = {"24 jam": 24, "3 hari": 72, "7 hari": 168, "14 hari": 336, "30 hari": 720, "Kapan saja": 0}
 MATCH_LABELS = {"Strong": "Tinggi", "Partial": "Sedang", "Weak": "Rendah", "Unknown": "Rendah"}
 PAGE_SIZE = 10
+UMK_COLORS = {"Di atas UMK": "green", "Mulai di bawah UMK": "orange", "Di bawah UMK": "orange"}
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des")
 # Each option names the column to sort by. Results already arrive with the best match first.
 SORT_OPTIONS = {"Paling cocok": None, "Terbaru": "date_posted", "Gaji tertinggi": "salary_monthly"}
@@ -209,7 +210,7 @@ def render_job_card(job: dict, place: str) -> None:
             salary = f"Gaji: {job['salary']}" if job["salary"] and job["salary"] != NO_SALARY else "Gaji tidak disebut"
             if job.get("umk_check"):
                 salary += f" · {job['umk_check']}"
-            st.badge(plain(salary), color={"Di atas UMK": "green", "Di bawah UMK": "orange"}.get(job.get("umk_check"), "gray"))
+            st.badge(plain(salary), color=UMK_COLORS.get(job.get("umk_check"), "gray"))
             details = [f"Diposting {readable_date(job['date_posted'])}", job["source"]]
             if job.get("match"):
                 details.append(f"Kecocokan {job['match'].lower()}")
@@ -339,10 +340,17 @@ st.markdown("Cari lowongan dari beberapa situs sekaligus, bandingkan gajinya den
 search_tab, saved_tab, guide_tab = st.tabs(["Cari lowongan", "Daftar saya", "Panduan"])
 with search_tab:
     # After a search the form folds away, so the jobs are the first thing on a phone.
-    with st.expander("Ubah pencarian" if state.search else "Cari lowongan", expanded=state.search is None):
+    # The state is set by hand because a visitor who reopened the form would otherwise keep it open.
+    if state.pop("fold_form", False):
+        state.form_open = False
+    with st.expander(
+        "Ubah pencarian" if state.search else "Cari lowongan",
+        expanded=state.search is None, key="form_open", on_change="rerun",
+    ):
         submitted_settings = render_search_form()
     if submitted_settings:
         run_search(submitted_settings)
+        state.fold_form = True
         st.rerun()
     render_results()
 with saved_tab:
