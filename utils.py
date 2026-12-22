@@ -32,6 +32,10 @@ def inject_custom_css():
         [role="tab"][aria-selected="true"], [role="tab"][aria-selected="true"] p {
             color: inherit !important;
         }
+        /* Streamlit fades small text with opacity, which leaves it too pale to read easily. */
+        [data-testid="stCaptionContainer"] {
+            opacity: 0.8 !important;
+        }
         .dua-card {
             background: #f8f9fa;
             border-radius: 12px;
