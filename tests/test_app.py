@@ -42,6 +42,24 @@ def texts(elements):
     return " ".join(str(element.value) for element in elements)
 
 
+def statuses(app):
+    return [box for box in app.selectbox if box.label == "Status lamaran"]
+
+
+def save_first_job(app):
+    next(button for button in app.button if button.label == "Simpan").click()
+    return app.run()
+
+
+def test_guide_names_only_things_that_exist(fake_boards):
+    app = search(AppTest.from_file(APP, default_timeout=60).run())
+    guide = Path(APP).with_name("guide.py").read_text(encoding="utf-8")
+    screen = Path(APP).read_text(encoding="utf-8")
+    for name in ("Unduh catatan lowongan", "Cari juga di", "Daftar saya", "Detail", "Simpan"):
+        assert name in guide and name in screen
+    assert "Cara membaca hasil" in [box.label for box in app.expander]
+
+
 def test_first_screen_and_empty_keyword(fake_boards):
     app = AppTest.from_file(APP, default_timeout=60).run()
     assert not app.exception
@@ -67,22 +85,25 @@ def test_search_shows_jobs_and_names_the_blocked_board(fake_boards):
 
 def test_saved_jobs_belong_to_one_visitor(fake_boards):
     first = search(AppTest.from_file(APP, default_timeout=60).run())
-    status = next(box for box in first.selectbox if box.label == "Status untuk Data Analyst indeed")
-    status.set_value("Dilamar")
-    first.run()
+    assert not statuses(first)
+    save_first_job(first)
     assert not first.exception
+    assert "Unduh daftarnya" in texts(first.toast)
+    assert "1 lowongan ada di **Daftar saya**" in texts(first.caption)
+    statuses(first)[0].set_value("Dilamar")
+    first.run()
     assert "Dilamar: 1" in texts(first.caption)
-    both_tabs = [box.value for box in first.selectbox if box.label == "Status untuk Data Analyst indeed"]
-    assert both_tabs == ["Dilamar", "Dilamar"]
+    assert [box.value for box in statuses(first)] == ["Dilamar", "Dilamar"], "both tabs show the same status"
 
     second = search(AppTest.from_file(APP, default_timeout=60).run())
     assert second.session_state["saved"].empty
     assert "Daftarmu masih kosong" in texts(second.info)
 
     # Changing it back in the saved list removes it everywhere.
-    [box for box in first.selectbox if box.label == "Status untuk Data Analyst indeed"][-1].set_value(saved_jobs.NEW)
+    statuses(first)[-1].set_value(saved_jobs.NEW)
     first.run()
     assert first.session_state["saved"].empty
+    assert "Dihapus" in texts(first.toast)
 
 
 def test_listing_text_is_not_read_as_markdown(fake_boards, monkeypatch):

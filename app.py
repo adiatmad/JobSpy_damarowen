@@ -15,7 +15,7 @@ from pipeline import categorize_work_type, deduplicate_jobs, process_job_data, v
 from salary import NO_SALARY, UMK_YEAR
 from scraper import DEFAULT_SITES, INDONESIA_SITES, SOURCE_HELP, SOURCE_LABELS, SUPPORTED_SITES
 from search_engine import SearchRun, search_sources
-from utils import build_manual_search_links, glassdoor_supports_country, inject_custom_css, render_dua_cards
+from utils import build_manual_search_links, glassdoor_supports_country, inject_custom_css, render_verse
 
 AGE_OPTIONS = {"24 jam": 24, "3 hari": 72, "7 hari": 168, "14 hari": 336, "30 hari": 720, "Kapan saja": 0}
 MATCH_LABELS = {"Strong": "Tinggi", "Partial": "Sedang", "Weak": "Rendah", "Unknown": "Rendah"}
@@ -136,7 +136,7 @@ def run_search(settings: dict) -> None:
     waiting = st.empty()
     with waiting.container():
         with st.spinner("Mencari lowongan. Biasanya kurang dari setengah menit..."):
-            render_dua_cards()
+            render_verse()
             run = find_jobs(settings)
             dated = validate_jobs(run.jobs, settings["hours_old"], include_unknown_dates=settings["include_unknown_dates"])
             jobs = deduplicate_jobs(dated)
@@ -192,14 +192,24 @@ def render_search_notes(search: dict) -> None:
 
 
 def change_status(job: dict, key: str) -> None:
-    state.saved = saved_jobs.update_statuses(state.saved, pd.DataFrame([{**job, "status": state[key]}]))
+    set_status(job, state[key])
+
+
+def set_status(job: dict, status: str) -> None:
+    is_new = job["job_url"] not in saved_jobs.statuses_by_url(state.saved)
+    state.saved = saved_jobs.update_statuses(state.saved, pd.DataFrame([{**job, "status": status}]))
+    if status == saved_jobs.NEW:
+        st.toast("Dihapus dari Daftar saya.")
+    elif is_new:
+        st.toast("Disimpan ke Daftar saya. Unduh daftarnya sebelum menutup halaman.")
+    else:
+        st.toast(f"Status diubah: {status}.")
 
 
 def render_job_card(job: dict, place: str) -> None:
     """One job, used for both the results and the saved list."""
     status_key = f"{place}-{job['job_url']}"
-    # Set before the widget is drawn, so both tabs always show the same status.
-    state[status_key] = saved_jobs.statuses_by_url(state.saved).get(job["job_url"], saved_jobs.NEW)
+    status = saved_jobs.statuses_by_url(state.saved).get(job["job_url"])
 
     with st.container(border=True):
         facts, actions = st.columns([3, 1], vertical_alignment="center")
@@ -217,10 +227,16 @@ def render_job_card(job: dict, place: str) -> None:
             st.caption(" · ".join(details))
         with actions:
             st.link_button("Buka lowongan", job["job_url"], width="stretch")
-            st.selectbox(
-                f"Status untuk {job['title']}", saved_jobs.STATUSES, key=status_key, label_visibility="collapsed",
-                on_change=change_status, args=(job, status_key),
-            )
+            if status:
+                # Set before the widget is drawn, so both tabs always show the same status.
+                state[status_key] = status
+                st.selectbox(
+                    "Status lamaran", saved_jobs.STATUSES[1:] + (saved_jobs.NEW,), key=status_key,
+                    format_func=lambda option: "Hapus dari daftar" if option == saved_jobs.NEW else option,
+                    on_change=change_status, args=(job, status_key),
+                )
+            else:
+                st.button("Simpan", key=f"save-{status_key}", width="stretch", on_click=set_status, args=(job, "Disimpan"))
         if place == "results":
             with st.expander("Detail"):
                 render_job_detail(job, status_key)
@@ -285,7 +301,9 @@ def render_results() -> None:
     render_search_notes(search)
     visible = choose_jobs(jobs)
     if state.saved.empty:
-        st.caption("Pilih status pada lowongan untuk menyimpannya ke **Daftar saya**.")
+        st.caption("Tekan **Simpan** pada lowongan untuk mencatatnya di **Daftar saya**.")
+    else:
+        st.caption(f"{len(state.saved)} lowongan ada di **Daftar saya**. Unduh daftarnya sebelum menutup halaman.")
     if visible.empty:
         st.info("Tidak ada lowongan dengan saringan ini.")
     for job in visible.head(state.shown).to_dict("records"):
@@ -307,7 +325,7 @@ def render_saved_list() -> None:
     saved = state.saved
     st.header("Daftar saya", anchor=False)
     if saved.empty:
-        st.info("Daftarmu masih kosong. Pilih status pada sebuah lowongan di hasil pencarian untuk menyimpannya.")
+        st.info("Daftarmu masih kosong. Tekan **Simpan** pada sebuah lowongan di hasil pencarian.")
     else:
         st.warning("**Unduh daftar ini sebelum menutup halaman.** Daftarmu tidak disimpan di server.")
         st.download_button(
@@ -318,7 +336,6 @@ def render_saved_list() -> None:
         st.caption(" · ".join(f"{status}: {counts[status]}" for status in saved_jobs.STATUSES if status in counts))
         for job in saved.to_dict("records"):
             render_job_card(job, "saved")
-        st.caption(f"Pilih **{saved_jobs.NEW}** untuk menghapus lowongan dari daftar.")
 
     uploaded = st.file_uploader("Punya daftar dari kunjungan sebelumnya? Buka filenya di sini", type="csv")
     if uploaded and state.get("loaded_file") != uploaded.file_id:
