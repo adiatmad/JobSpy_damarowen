@@ -9,7 +9,7 @@
 ## What it does
 
 - Searches Indeed and LinkedIn together, with JobStreet and boards for work abroad as options.
-- Lists open jobs from company career pages on BambooHR in a tab of its own, including NGOs and climate organisations. Search by place, keyword or both.
+- Lists open jobs from company career pages on BambooHR in a tab of its own, including NGOs and climate organisations. Search by place, keyword or both, or repeat a normal search there with one press. BambooHR keeps these pages out of Google, so a Google search cannot find them.
 - Removes old and duplicate listings, and puts the closest matches first. You can also sort by date or salary, and show only remote, hybrid or on-site jobs.
 - Matches common Indonesian and English job words. "Admin" also finds "Administrasi".
 - Shows each job as a card with its salary, a link to the original page and your status, such as *Dilamar* (applied) or *Wawancara* (interview).

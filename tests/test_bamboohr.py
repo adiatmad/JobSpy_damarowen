@@ -9,6 +9,7 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 import bamboohr
+import scraper
 from salary import find_salary
 
 APP = str(Path(__file__).resolve().parents[1] / "app.py")
@@ -112,3 +113,20 @@ def test_screen_says_when_the_file_cannot_be_read(monkeypatch):
     app = open_tab()
     assert not app.exception
     assert "sedang tidak bisa dibaca" in texts(app.warning)
+
+
+def test_one_press_repeats_the_search_on_bamboohr(data_file, monkeypatch):
+    st.cache_resource.clear()
+    monkeypatch.setattr(bamboohr, "download_jobs", lambda: bamboohr.read_jobs(data_file))
+    monkeypatch.setattr(scraper, "scrape_jobs", lambda **kwargs: pd.DataFrame())
+    app = AppTest.from_file(APP, default_timeout=60).run()
+    app.text_input[0].set_value("teacher")
+    next(button for button in app.button if button.label == "Cari lowongan").click()
+    app.run()
+    next(button for button in app.button if button.label == "Cari “teacher” di BambooHR").click()
+    app.run()
+    assert not app.exception
+    assert app.session_state["tab"] == "Karier perusahaan"
+    assert "1 lowongan" in texts(app.subheader) and "Teacher" in texts(app.markdown)
+    assert next(box for box in app.text_input if box.key == "company_term").value == "teacher"
+    assert "google.com/search?q=%22teacher%22+%22Indonesia%22" in texts(app.markdown), "the general search stays one press away"

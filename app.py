@@ -2,6 +2,7 @@
 
 import re
 from datetime import datetime
+from urllib.parse import urlencode
 
 import pandas as pd
 import streamlit as st
@@ -16,7 +17,7 @@ from pipeline import categorize_work_type, deduplicate_jobs, process_job_data, v
 from salary import NO_SALARY, UMK_YEAR
 from scraper import DEFAULT_SITES, INDONESIA_SITES, SOURCE_HELP, SOURCE_LABELS, SUPPORTED_SITES
 from search_engine import SearchRun, search_sources
-from utils import build_manual_search_links, glassdoor_supports_country, inject_custom_css, render_verse
+from utils import build_google_career_search_term, build_manual_search_links, glassdoor_supports_country, inject_custom_css, render_verse
 
 AGE_OPTIONS = {"24 jam": 24, "3 hari": 72, "7 hari": 168, "14 hari": 336, "30 hari": 720, "Kapan saja": 0}
 MATCH_LABELS = {"Strong": "Tinggi", "Partial": "Sedang", "Weak": "Rendah", "Unknown": "Rendah"}
@@ -30,6 +31,7 @@ EXPORT_COLUMNS = [
     "date_posted", "match", "source", "job_url", "description",
 ]
 COMPANY_EXPORT_COLUMNS = [column for column in EXPORT_COLUMNS if column not in {"status", "match"}]
+COMPANY_TAB = "Karier perusahaan"
 MAX_COMPANY_JOBS = 300
 WORK_TYPES = ["Di lokasi", "Hybrid", "Remote"]
 SOURCE_PROBLEMS = {
@@ -48,6 +50,7 @@ state.setdefault("search", None)
 state.setdefault("saved", saved_jobs.empty_list())
 state.setdefault("shown", PAGE_SIZE)
 state.setdefault("company_search", None)
+state.setdefault("company_location", "Indonesia")
 state.setdefault("company_shown", PAGE_SIZE)
 
 
@@ -194,6 +197,18 @@ def render_search_notes(search: dict) -> None:
         st.warning(". ".join(problems) + f".\n\nCari juga di: {links}")
     else:
         st.markdown(f"Cari juga di: {links}")
+    # BambooHR asks search engines to leave its job pages out, so no Google link can find them.
+    st.button(
+        f"Cari “{plain(search['term'])}” di BambooHR", key="search-bamboohr", on_click=search_bamboohr,
+        args=(search["term"], search["location"]), help="Lowongan dari halaman karier perusahaan dan NGO yang tidak muncul di Google.",
+    )
+
+
+def search_bamboohr(term: str, location: str) -> None:
+    """Repeat the visitor's search in the tab for company career pages."""
+    state.company_term, state.company_location = term, location
+    state.company_requested = True
+    state.tab = COMPANY_TAB
 
 
 def change_status(job: dict, key: str) -> None:
@@ -355,20 +370,24 @@ def render_company_jobs() -> None:
     )
     with st.form("company_form", border=False):
         term_column, place_column = st.columns([3, 2])
-        term = term_column.text_input("Kata kunci (boleh dikosongkan)", placeholder="Contoh: climate, finance, guru")
+        term = term_column.text_input("Kata kunci (boleh dikosongkan)", key="company_term", placeholder="Contoh: climate, finance, guru")
         location = place_column.text_input(
-            "Lokasi lowongan", value="Indonesia", help="Kota atau negara, dalam bahasa Inggris untuk luar negeri. Contoh: Singapore.",
+            "Lokasi lowongan", key="company_location", help="Kota atau negara, dalam bahasa Inggris untuk luar negeri. Contoh: Singapore.",
         )
         submitted = st.form_submit_button("Tampilkan lowongan", type="primary", width="stretch")
-    if submitted:
+    if state.pop("company_requested", False) or submitted:
         if not (term.strip() or location.strip()):
             st.error("Isi kata kunci atau lokasi dulu.")
             return
         state.company_search = find_company_jobs(term, location)
+        state.company_query = (term, location)
         state.company_shown = PAGE_SIZE
         if state.company_search is None:
             st.warning("Daftar lowongannya sedang tidak bisa dibaca. Ini bukan berarti tidak ada lowongan. Coba lagi nanti.")
 
+    if state.get("company_query", ("",))[0].strip():
+        google = urlencode({"q": build_google_career_search_term(*state.company_query)})
+        st.markdown(f"Cari juga perusahaan lain di [Google](https://www.google.com/search?{google}).")
     search = state.company_search
     if search is None:
         return
@@ -428,7 +447,9 @@ def render_saved_list() -> None:
 st.title("🔎 Teman Cari Kerja")
 st.markdown("Cari lowongan dari beberapa situs sekaligus, bandingkan gajinya dengan upah minimum, dan catat lamaranmu.")
 
-search_tab, company_tab, saved_tab, guide_tab = st.tabs(["Cari lowongan", "Karier perusahaan", "Daftar saya", "Panduan"])
+search_tab, company_tab, saved_tab, guide_tab = st.tabs(
+    ["Cari lowongan", COMPANY_TAB, "Daftar saya", "Panduan"], key="tab", on_change="rerun",
+)
 with search_tab:
     # After a search the form folds away, so the jobs are the first thing on a phone.
     # The state is set by hand because a visitor who reopened the form would otherwise keep it open.
