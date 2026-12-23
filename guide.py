@@ -52,7 +52,7 @@ def render_search_guide() -> None:
     with st.expander("Cari di luar aplikasi ini"):
         st.markdown(
             """
-            **Situs perusahaan.** Ada perusahaan yang hanya memasang lowongan di situsnya sendiri. Setelah mencari, buka **Halaman karier perusahaan (Google)** di baris **Cari juga di**.
+            **Situs perusahaan.** Ada perusahaan yang hanya memasang lowongan di situsnya sendiri. Lihat dulu tab **Karier perusahaan**. Untuk perusahaan lain, setelah mencari, buka **Halaman karier perusahaan (Google)** di baris **Cari juga di**.
 
             **X dan Threads.** Salin salah satu pencarian ini, lalu ganti `posisi` dengan pekerjaan yang kamu cari:
 

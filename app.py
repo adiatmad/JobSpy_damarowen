@@ -7,6 +7,7 @@ import pandas as pd
 import streamlit as st
 from jobspy.model import Country
 
+import bamboohr
 import saved_jobs
 from guide import render_search_guide
 from intelligence import score_jobs
@@ -28,6 +29,8 @@ EXPORT_COLUMNS = [
     "status", "title", "company", "location", "Work Type", "salary", "umk", "umk_check",
     "date_posted", "match", "source", "job_url", "description",
 ]
+COMPANY_EXPORT_COLUMNS = [column for column in EXPORT_COLUMNS if column not in {"status", "match"}]
+MAX_COMPANY_JOBS = 300
 WORK_TYPES = ["Di lokasi", "Hybrid", "Remote"]
 SOURCE_PROBLEMS = {
     "PARTIAL": "terhenti sebelum selesai, jadi hasilnya mungkin belum lengkap",
@@ -44,6 +47,8 @@ state.setdefault("jobs", pd.DataFrame())
 state.setdefault("search", None)
 state.setdefault("saved", saved_jobs.empty_list())
 state.setdefault("shown", PAGE_SIZE)
+state.setdefault("company_search", None)
+state.setdefault("company_shown", PAGE_SIZE)
 
 
 class IncompleteSearch(Exception):
@@ -237,13 +242,14 @@ def render_job_card(job: dict, place: str) -> None:
                 )
             else:
                 st.button("Simpan", key=f"save-{status_key}", width="stretch", on_click=set_status, args=(job, "Disimpan"))
-        if place == "results":
+        if place != "saved":
             with st.expander("Detail"):
                 render_job_detail(job, status_key)
 
 
 def render_job_detail(job: dict, key: str) -> None:
-    st.markdown(f"**Kecocokan {job['match'].lower()}:** {job['Why Match']}.")
+    if job.get("match"):
+        st.markdown(f"**Kecocokan {job['match'].lower()}:** {job['Why Match']}.")
     if job["umk"]:
         st.markdown(
             f"**Upah minimum {UMK_YEAR}** di {job['umk'].replace(': ', ' adalah ')}. "
@@ -321,6 +327,74 @@ def render_results() -> None:
     )
 
 
+@st.cache_resource(ttl="12h", max_entries=1, show_spinner=False)
+def company_jobs() -> bamboohr.JobList:
+    """One copy for all visitors. Nothing may change it."""
+    return bamboohr.download_jobs()
+
+
+def find_company_jobs(term: str, location: str) -> dict | None:
+    try:
+        with st.spinner("Membaca lowongan dari halaman karier perusahaan..."):
+            listing = company_jobs()
+    except Exception:  # The file belongs to someone else, so anything can be wrong with it.
+        return None
+    found = bamboohr.find_jobs(listing.jobs, term, location)
+    jobs = validate_jobs(found.head(MAX_COMPANY_JOBS))
+    if not jobs.empty:
+        jobs["Work Type"] = jobs.apply(categorize_work_type, axis=1)
+        jobs = process_job_data(jobs).assign(source="BambooHR")
+    return {"jobs": jobs, "total": len(found), "checked_on": listing.checked_on}
+
+
+def render_company_jobs() -> None:
+    st.header("Halaman karier perusahaan", anchor=False)
+    st.markdown(
+        "Lowongan langsung dari halaman karier perusahaan dan organisasi di seluruh dunia yang memakai BambooHR, "
+        "misalnya Climate Policy Initiative dan Green School Bali. Sebagian mungkin tidak dipasang di situs lowongan lain."
+    )
+    with st.form("company_form", border=False):
+        term_column, place_column = st.columns([3, 2])
+        term = term_column.text_input("Kata kunci (boleh dikosongkan)", placeholder="Contoh: climate, finance, guru")
+        location = place_column.text_input(
+            "Lokasi lowongan", value="Indonesia", help="Kota atau negara, dalam bahasa Inggris untuk luar negeri. Contoh: Singapore.",
+        )
+        submitted = st.form_submit_button("Tampilkan lowongan", type="primary", width="stretch")
+    if submitted:
+        if not (term.strip() or location.strip()):
+            st.error("Isi kata kunci atau lokasi dulu.")
+            return
+        state.company_search = find_company_jobs(term, location)
+        state.company_shown = PAGE_SIZE
+        if state.company_search is None:
+            st.warning("Daftar lowongannya sedang tidak bisa dibaca. Ini bukan berarti tidak ada lowongan. Coba lagi nanti.")
+
+    search = state.company_search
+    if search is None:
+        return
+    jobs = search["jobs"]
+    if jobs.empty:
+        st.info("Tidak ada lowongan yang cocok. Coba kosongkan kata kuncinya atau ganti lokasinya.")
+        return
+    st.subheader(f"{search['total']} lowongan", anchor=False)
+    note = f"Data per {readable_date(search['checked_on'])}. Lowongan bisa sudah ditutup, jadi cek halaman aslinya."
+    if search["total"] > len(jobs):
+        note += f" Hanya {len(jobs)} yang terbaru ditampilkan. Tambahkan kata kunci supaya lebih sedikit."
+    st.caption(note)
+    for job in jobs.head(state.company_shown).to_dict("records"):
+        render_job_card(job, "company")
+    hidden = len(jobs) - state.company_shown
+    if hidden > 0 and st.button(
+        f"Tampilkan {min(PAGE_SIZE, hidden)} lagi ({hidden} belum tampil)", key="more-company", width="stretch",
+    ):
+        state.company_shown += PAGE_SIZE
+        st.rerun()
+    st.download_button(
+        f"Unduh {len(jobs)} lowongan ini (CSV)", saved_jobs.to_csv(jobs.reindex(columns=COMPANY_EXPORT_COLUMNS)),
+        f"lowongan-perusahaan_{datetime.now():%Y-%m-%d_%H%M}.csv", "text/csv", key="export-company", on_click="ignore",
+    )
+
+
 def render_saved_list() -> None:
     saved = state.saved
     st.header("Daftar saya", anchor=False)
@@ -354,7 +428,7 @@ def render_saved_list() -> None:
 st.title("🔎 Teman Cari Kerja")
 st.markdown("Cari lowongan dari beberapa situs sekaligus, bandingkan gajinya dengan upah minimum, dan catat lamaranmu.")
 
-search_tab, saved_tab, guide_tab = st.tabs(["Cari lowongan", "Daftar saya", "Panduan"])
+search_tab, company_tab, saved_tab, guide_tab = st.tabs(["Cari lowongan", "Karier perusahaan", "Daftar saya", "Panduan"])
 with search_tab:
     # After a search the form folds away, so the jobs are the first thing on a phone.
     # The state is set by hand because a visitor who reopened the form would otherwise keep it open.
@@ -370,6 +444,8 @@ with search_tab:
         state.fold_form = True
         st.rerun()
     render_results()
+with company_tab:
+    render_company_jobs()
 with saved_tab:
     render_saved_list()
 with guide_tab:

@@ -9,6 +9,7 @@
 ## What it does
 
 - Searches Indeed and LinkedIn together, with JobStreet and boards for work abroad as options.
+- Lists open jobs from company career pages on BambooHR in a tab of its own, including NGOs and climate organisations. Search by place, keyword or both.
 - Removes old and duplicate listings, and puts the closest matches first. You can also sort by date or salary, and show only remote, hybrid or on-site jobs.
 - Matches common Indonesian and English job words. "Admin" also finds "Administrasi".
 - Shows each job as a card with its salary, a link to the original page and your status, such as *Dilamar* (applied) or *Wawancara* (interview).
@@ -27,6 +28,7 @@ The app has no accounts and no database. Your list and applications are not save
 - Job boards can change this at any time. See the [test results](docs/deployment.md#which-job-boards-work-from-a-cloud-server).
 - LinkedIn search results have no description, so salary is usually missing there.
 - The same search within 15 minutes shows the same results again. This keeps the number of requests low. A search where a board failed is always repeated.
+- BambooHR jobs come from a free public file that someone else refreshes once a day. A job may have closed since then, and a company missing from that file is missing here too. If the file goes offline, only that tab stops working.
 - Automated searching may be against a job board's terms. Keep searches small and personal.
 - A listing in the results is not proof that the job is real or still open. Check the original page.
 - The minimum-wage file is for 2026. Replace `umk_2026.csv` and `UMK_YEAR` in `salary.py` when the 2027 numbers are official.
@@ -57,6 +59,7 @@ python -m pytest -q
 | `scraper.py` | One job board at a time, through [JobSpy](https://github.com/speedyapply/JobSpy) |
 | `search_engine.py` | All chosen boards together, and what went wrong |
 | `pipeline.py` | Dates, links, duplicates, work type |
+| `bamboohr.py` | Jobs from company career pages on BambooHR |
 | `intelligence.py` | Match score, from the words in the listing only. No AI |
 | `salary.py`, `umk_2026.csv` | Salary reading and minimum wages |
 | `saved_jobs.py` | The visitor's list and its CSV file |
@@ -71,6 +74,7 @@ Set `SEARXNG_URL` to add results from a SearXNG server. `JOBSPY_SCRAPLING=1` or 
 ## Credits
 
 - Job board scraping: [JobSpy](https://github.com/speedyapply/JobSpy) (MIT)
+- BambooHR jobs: [Stapply's open dataset](https://github.com/kalil0321/ats-scrapers), CC0
 - Minimum wages: [Nafkah](https://nafkah.adenaufal.com/), CC-BY-4.0, from the 2026 governors' decrees
 
 ## AI-assisted development
