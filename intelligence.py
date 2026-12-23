@@ -51,6 +51,12 @@ def _tokens(value: str) -> set[str]:
     }
 
 
+def mentions_all(search_term: str, text: str) -> bool:
+    """True when every searched word is in the text, in Indonesian or English."""
+    wanted = _tokens(search_term)
+    return _matching_words(wanted, _tokens(text)) == len(wanted)
+
+
 def _canonical_city(value: str) -> str | None:
     """Extract a known Indonesian city without treating shared region words as a match."""
     text = re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()

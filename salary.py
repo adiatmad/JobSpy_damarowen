@@ -27,6 +27,9 @@ _SALARY_WORD = re.compile(
     re.IGNORECASE,
 )
 _EXTRA_WORD = re.compile(r"bonus|komisi|commission|tunjangan|allowance|insentif|incentive|denda", re.IGNORECASE)
+_YEARLY = re.compile(r"per annum|per year|annual|a year|per tahun|setahun|/ ?(?:year|tahun)", re.IGNORECASE)
+# Above this, a figure with "per year" next to it is a yearly salary. Below it, those words may be about something else.
+_YEARLY_FROM = 100_000_000
 # Outside this range a figure is a turnover, a bonus or a typo, not a monthly salary.
 _PLAUSIBLE_MONTHLY = (300_000, 300_000_000)
 
@@ -88,6 +91,8 @@ def _from_description(description) -> Salary | None:
             # A single figure can be anything, so it needs a salary word.
             if extra_at > salary_at or (needs_salary_word and salary_at < 0):
                 continue
+            if amounts[0] >= _YEARLY_FROM and _YEARLY.search(before + description[match.end():match.end() + 80]):
+                amounts = [amount / 12 for amount in amounts]
             return _from_amounts(amounts[0], amounts[-1])
     return None
 

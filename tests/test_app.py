@@ -55,7 +55,7 @@ def test_guide_names_only_things_that_exist(fake_boards):
     app = search(AppTest.from_file(APP, default_timeout=60).run())
     guide = Path(APP).with_name("guide.py").read_text(encoding="utf-8")
     screen = Path(APP).read_text(encoding="utf-8")
-    for name in ("Unduh catatan lowongan", "Cari juga di", "Daftar saya", "Detail", "Simpan"):
+    for name in ("Unduh catatan lowongan", "Karier perusahaan", "Cari juga di", "Daftar saya", "Detail", "Simpan"):
         assert name in guide and name in screen
     assert "Cara membaca hasil" in [box.label for box in app.expander]
 
