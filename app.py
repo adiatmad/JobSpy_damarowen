@@ -348,13 +348,21 @@ def company_jobs() -> bamboohr.JobList:
     return bamboohr.download_jobs()
 
 
+@st.cache_data(ttl="15m", max_entries=50, show_spinner=False)
+def one_company(company: str, number: str) -> bamboohr.JobList:
+    return bamboohr.read_company(company, number)
+
+
 def find_company_jobs(term: str, location: str) -> dict | None:
+    link = bamboohr.parse_link(term)
     try:
         with st.spinner("Membaca lowongan dari halaman karier perusahaan..."):
-            listing = company_jobs()
-    except Exception:  # The file belongs to someone else, so anything can be wrong with it.
+            listing = one_company(*link) if link else company_jobs()
+    except LookupError:
+        return {"jobs": pd.DataFrame(), "missing": True}
+    except Exception:  # Both sources belong to someone else, so anything can be wrong with them.
         return None
-    found = bamboohr.find_jobs(listing.jobs, term, location)
+    found = listing.jobs if link else bamboohr.find_jobs(listing.jobs, term, location)
     jobs = validate_jobs(found.head(MAX_COMPANY_JOBS))
     if not jobs.empty:
         jobs["Work Type"] = jobs.apply(categorize_work_type, axis=1)
@@ -370,7 +378,10 @@ def render_company_jobs() -> None:
     )
     with st.form("company_form", border=False):
         term_column, place_column = st.columns([3, 2])
-        term = term_column.text_input("Kata kunci (boleh dikosongkan)", key="company_term", placeholder="Contoh: climate, finance, guru")
+        term = term_column.text_input(
+            "Kata kunci atau link BambooHR", key="company_term", placeholder="Contoh: climate, atau https://c40.bamboohr.com/careers",
+            help="Boleh dikosongkan. Link dibaca langsung dari halaman perusahaannya, dan lokasinya tidak dipakai.",
+        )
         location = place_column.text_input(
             "Lokasi lowongan", key="company_location", help="Kota atau negara, dalam bahasa Inggris untuk luar negeri. Contoh: Singapore.",
         )
@@ -385,15 +396,22 @@ def render_company_jobs() -> None:
         if state.company_search is None:
             st.warning("Daftar lowongannya sedang tidak bisa dibaca. Ini bukan berarti tidak ada lowongan. Coba lagi nanti.")
 
-    if state.get("company_query", ("",))[0].strip():
+    query = state.get("company_query", ("",))[0].strip()
+    if query and not bamboohr.parse_link(query):
         google = urlencode({"q": build_google_career_search_term(*state.company_query)})
         st.markdown(f"Cari juga perusahaan lain di [Google](https://www.google.com/search?{google}).")
     search = state.company_search
     if search is None:
         return
     jobs = search["jobs"]
+    if search.get("missing"):
+        st.info("Halaman itu tidak ada di BambooHR. Lowongannya mungkin sudah ditutup, atau alamatnya salah.")
+        return
     if jobs.empty:
-        st.info("Tidak ada lowongan yang cocok. Coba kosongkan kata kuncinya atau ganti lokasinya.")
+        st.info(
+            "Perusahaan ini sedang tidak punya lowongan terbuka." if bamboohr.parse_link(query)
+            else "Tidak ada lowongan yang cocok. Coba kosongkan kata kuncinya atau ganti lokasinya."
+        )
         return
     st.subheader(f"{search['total']} lowongan", anchor=False)
     note = f"Data per {readable_date(search['checked_on'])}. Lowongan bisa sudah ditutup, jadi cek halaman aslinya."

@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import re
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import pandas as pd
 import pyarrow.parquet as pq
 import requests
+from markdownify import markdownify
 
 from intelligence import mentions_all
 
@@ -20,6 +22,8 @@ DATA_URL = "https://storage.stapply.ai/jobs/v1/bamboohr/jobs.parquet"
 # The file was 59 MB in December 2026. The app has 1 GB of memory for all visitors.
 MAX_BYTES = 200_000_000
 SITE = "bamboohr"
+# Each description is a request of its own.
+MAX_DETAILS = 60
 
 _COLUMNS = {
     "url": "job_url", "title": "title", "company": "company", "location": "location", "country_iso": "country",
@@ -28,6 +32,9 @@ _COLUMNS = {
     "is_stale": "is_stale", "fetched_at": "fetched_at",
 }
 _INTERVALS = {"HOUR": "hourly", "DAY": "daily", "WEEK": "weekly", "MONTH": "monthly", "YEAR": "yearly"}
+_WORK_TYPES = {"1": "remote", "2": "hybrid"}
+_LINK = re.compile(r"(?:https?://)?([a-z0-9][a-z0-9-]*)\.bamboohr\.com(?:/(?:careers|jobs)/(\d+))?", re.IGNORECASE)
+_NOT_COMPANIES = {"www", "app", "help", "api", "documentation", "partners"}
 _JOB_URL = re.compile(r"https://[a-z0-9-]+\.bamboohr\.com/\S+", re.IGNORECASE)
 # Some companies fill in a city or name the place in the title, but leave the country empty.
 _INDONESIA = re.compile(
@@ -86,6 +93,69 @@ def download_jobs() -> JobList:
         file.flush()
         file.seek(0)
         return read_jobs(file)
+
+
+def parse_link(text: str) -> tuple[str, str] | None:
+    """Return the company and, if the link is for one job, its number."""
+    match = _LINK.search(text)
+    if not match or match[1].lower() in _NOT_COMPANIES:
+        return None
+    return match[1].lower(), match[2] or ""
+
+
+def _get(company: str, path: str) -> dict | list:
+    response = requests.get(
+        f"https://{company}.bamboohr.com/careers/{path}", headers={"Accept": "application/json"}, timeout=20, allow_redirects=False,
+    )
+    # An unknown company is sent to BambooHR's home page. A closed job is not found.
+    if response.is_redirect or response.status_code == 404:
+        raise LookupError(path)
+    response.raise_for_status()
+    return response.json()["result"]
+
+
+def _place(opening: dict) -> str:
+    """Companies fill in either of two forms, and some put a dot in a box they want to skip."""
+    short, full = opening.get("location") or {}, opening.get("atsLocation") or {}
+    parts = [
+        short.get("city") or full.get("city"),
+        short.get("state") or full.get("state") or full.get("province"),
+        full.get("country") or short.get("addressCountry"),
+    ]
+    return ", ".join(dict.fromkeys(part.strip() for part in parts if part and part.strip(" .-")))
+
+
+def _as_job(company: str, name: str, number: str, opening: dict) -> dict:
+    pay = str(opening.get("compensation") or "").strip()
+    text = markdownify(opening.get("description") or "").strip()
+    return {
+        "title": str(opening["jobOpeningName"]).strip(), "company": name, "location": _place(opening),
+        "work_from_home_type": _WORK_TYPES.get(str(opening.get("locationType")), ""),
+        "date_posted": opening.get("datePosted") or "", "description": f"Salary: {pay}\n\n{text}" if pay else text,
+        "job_url": f"https://{company}.bamboohr.com/careers/{number}", "site": SITE,
+    }
+
+
+def read_company(company: str, number: str = "") -> JobList:
+    """Read one company, or one job, straight from its career page. Raises LookupError if it is not there."""
+    today = pd.Timestamp.now(tz="Asia/Jakarta").strftime("%Y-%m-%d")
+    name = _get(company, "company-info").get("name") or company
+    if number:
+        return JobList(pd.DataFrame([_as_job(company, name, number, _get(company, f"{number}/detail")["jobOpening"])]), today)
+
+    openings = _get(company, "list")
+
+    def with_details(opening: dict) -> dict:
+        try:
+            return _get(company, f"{opening['id']}/detail")["jobOpening"]
+        except (LookupError, TypeError, ValueError, requests.RequestException):
+            return opening
+
+    with ThreadPoolExecutor(5) as pool:
+        detailed = list(pool.map(with_details, openings[:MAX_DETAILS])) + openings[MAX_DETAILS:]
+    return JobList(pd.DataFrame([
+        _as_job(company, name, opening["id"], detail) for opening, detail in zip(openings, detailed)
+    ]), today)
 
 
 def find_jobs(jobs: pd.DataFrame, term: str = "", location: str = "") -> pd.DataFrame:

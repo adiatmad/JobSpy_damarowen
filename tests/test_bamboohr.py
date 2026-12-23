@@ -79,7 +79,7 @@ def test_yearly_salary_in_a_description(text, monthly):
 
 def open_tab(term="", location="Indonesia"):
     app = AppTest.from_file(APP, default_timeout=60).run()
-    next(box for box in app.text_input if box.label.startswith("Kata kunci (")).set_value(term)
+    next(box for box in app.text_input if box.key == "company_term").set_value(term)
     next(box for box in app.text_input if box.label == "Lokasi lowongan").set_value(location)
     next(button for button in app.button if button.label == "Tampilkan lowongan").click()
     return app.run()
@@ -130,3 +130,70 @@ def test_one_press_repeats_the_search_on_bamboohr(data_file, monkeypatch):
     assert "1 lowongan" in texts(app.subheader) and "Teacher" in texts(app.markdown)
     assert next(box for box in app.text_input if box.key == "company_term").value == "teacher"
     assert "google.com/search?q=%22teacher%22+%22Indonesia%22" in texts(app.markdown), "the general search stays one press away"
+
+
+class FakeResponse:
+    def __init__(self, result=None, status_code=200):
+        self.status_code, self.is_redirect, self.result = status_code, status_code == 302, result
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(self.status_code)
+
+    def json(self):
+        return {"meta": {}, "result": self.result}
+
+
+@pytest.fixture
+def career_site(monkeypatch):
+    """Answers copied from live career pages on 23 December 2026, shortened."""
+    listed = {"id": "73", "jobOpeningName": "Communications Specialist ", "location": {"city": None, "state": "."},
+              "atsLocation": {"country": "Indonesia", "state": None, "province": None, "city": None}, "locationType": "1"}
+    detail = {**listed, "datePosted": "2026-12-17", "compensation": "IDR 12,000,000", "description": "<p><b>About</b> us</p>"}
+    pages = {
+        "350/careers/company-info": FakeResponse({"name": "350.org"}),
+        "350/careers/list": FakeResponse([listed, {**listed, "id": "74", "jobOpeningName": "Campaigner"}]),
+        "350/careers/73/detail": FakeResponse({"jobOpening": detail}),
+        "350/careers/74/detail": FakeResponse(status_code=500),
+        "350/careers/99/detail": FakeResponse(status_code=404),
+    }
+
+    def get(url, **kwargs):
+        assert url.startswith("https://") and kwargs["allow_redirects"] is False
+        company, path = url.removeprefix("https://").split(".bamboohr.com/")
+        return pages.get(f"{company}/{path}", FakeResponse(status_code=302))
+
+    monkeypatch.setattr(bamboohr.requests, "get", get)
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("https://350.bamboohr.com/careers/73?source=x", ("350", "73")),
+    ("C40.bamboohr.com", ("c40", "")),
+    ("http://org.bamboohr.com/jobs/", ("org", "")),
+    ("https://www.bamboohr.com/careers/", None), ("climate", None), ("https://bamboohr.com.evil.test", None),
+])
+def test_links(text, expected):
+    assert bamboohr.parse_link(text) == expected
+
+
+def test_reads_a_company_or_one_job_directly(career_site):
+    jobs = bamboohr.read_company("350").jobs
+    assert jobs["title"].tolist() == ["Communications Specialist", "Campaigner"], "a failed detail page keeps the job"
+    first = jobs.iloc[0]
+    assert (first["company"], first["location"], first["date_posted"]) == ("350.org", "Indonesia", "2026-12-17")
+    assert first["description"] == "Salary: IDR 12,000,000\n\n**About** us"
+    assert bamboohr.read_company("350", "73").jobs["job_url"].tolist() == ["https://350.bamboohr.com/careers/73"]
+    for missing in (("350", "99"), ("nobody", "")):
+        with pytest.raises(LookupError):
+            bamboohr.read_company(*missing)
+
+
+def test_screen_accepts_a_link(career_site):
+    st.cache_data.clear()
+    app = open_tab("https://350.bamboohr.com/careers", "Singapore")
+    assert not app.exception
+    assert "2 lowongan" in texts(app.subheader)
+    assert "Rp 12 juta" in texts(app.markdown).replace("\\", "")
+    assert "google.com/search" not in " ".join(line for line in texts(app.markdown).splitlines() if "perusahaan lain di" in line)
+    app = open_tab("https://nobody.bamboohr.com/careers")
+    assert "tidak ada di BambooHR" in texts(app.info)
