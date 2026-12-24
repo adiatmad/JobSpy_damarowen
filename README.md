@@ -31,7 +31,7 @@ The app has no accounts and no database. Your list and applications are not save
 - BambooHR jobs come from a free public file that someone else refreshes once a day. A job may have closed since then, and a company missing from that file is missing here too. If the file goes offline, only that tab stops working.
 - Automated searching may be against a job board's terms. Keep searches small and personal.
 - A listing in the results is not proof that the job is real or still open. Check the original page.
-- The minimum-wage file is for 2026. Replace `umk_2026.csv` and `UMK_YEAR` in `salary.py` when the 2027 numbers are official.
+- From 1 January 2027 the app uses the minimum wages in `umk_2027.csv`. It has 130 places: Jakarta, Java, Banten, Bali, Batam and Makassar, as announced by 24 December 2026. For other places it then shows no comparison. To add one, copy its line from `umk_2026.csv` and change the number. Each year needs its own file.
 
 ## Run it yourself
 
@@ -61,7 +61,7 @@ python -m pytest -q
 | `pipeline.py` | Dates, links, duplicates, work type |
 | `bamboohr.py` | Jobs from company career pages on BambooHR |
 | `intelligence.py` | Match score, from the words in the listing only. No AI |
-| `salary.py`, `umk_2026.csv` | Salary reading and minimum wages |
+| `salary.py`, `umk_2026.csv`, `umk_2027.csv` | Salary reading and minimum wages |
 | `saved_jobs.py` | The visitor's list and its CSV file |
 | `opportunity.py` | Research notes for one job |
 | `guide.py` | The guide tab |
@@ -75,7 +75,7 @@ Set `SEARXNG_URL` to add results from a SearXNG server. `JOBSPY_SCRAPLING=1` or 
 
 - Job board scraping: [JobSpy](https://github.com/speedyapply/JobSpy) (MIT)
 - BambooHR jobs: [Stapply's open dataset](https://github.com/kalil0321/ats-scrapers), CC0
-- Minimum wages: [Nafkah](https://nafkah.adenaufal.com/), CC-BY-4.0, from the 2026 governors' decrees
+- Minimum wages: [Nafkah](https://nafkah.adenaufal.com/), CC-BY-4.0, from the 2026 governors' decrees. 2027: governors' decrees, read from [InfoLoker](https://infoloker.co.id/info-ump) and checked against news reports for West Java, Central Java, Banten and Bali
 
 ## AI-assisted development
 

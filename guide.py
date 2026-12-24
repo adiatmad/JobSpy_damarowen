@@ -2,7 +2,7 @@
 
 import streamlit as st
 
-from salary import UMK_YEAR
+from salary import umk_year
 
 
 def render_search_guide() -> None:
@@ -14,7 +14,7 @@ def render_search_guide() -> None:
             - **Kecocokan tinggi:** semua kata kuncimu ada di judul lowongan.
             - **Kecocokan sedang:** sebagian kata kuncimu ada di judul.
             - **Kecocokan rendah:** kata kuncimu hanya ada di deskripsi, atau tidak ada sama sekali. Lowongan ini disembunyikan dulu. Buka **Urutkan dan saring** untuk melihatnya.
-            - **UMK:** upah minimum resmi {UMK_YEAR} di kota itu. "Mulai di bawah UMK" berarti angka terendahnya di bawah upah minimum, jadi tanyakan gaji pastinya.
+            - **UMK:** upah minimum resmi {umk_year()} di kota itu. "Mulai di bawah UMK" berarti angka terendahnya di bawah upah minimum, jadi tanyakan gaji pastinya.
             - **Kotak kuning:** ada situs yang gagal dibaca atau membatasi pencarian. Lowongannya mungkin tetap ada. Cek lewat link **Cari juga di**.
             - **Daftar saya:** lowongan yang kamu simpan dengan tombol **Simpan**. Setelah itu kamu bisa mengubah statusnya, misalnya menjadi "Dilamar". Daftar ini hilang saat halaman ditutup, jadi unduh dulu.
 

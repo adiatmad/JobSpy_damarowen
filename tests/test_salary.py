@@ -1,8 +1,18 @@
+import csv
+from datetime import date
+from pathlib import Path
+
 import pandas as pd
 import pytest
 
-from pipeline import categorize_work_type, deduplicate_jobs, normalize_job_url, tidy_location
+import salary
+from pipeline import categorize_work_type, deduplicate_jobs, normalize_job_url, tidy_location, validate_jobs
 from salary import compare_with_umk, find_salary, find_umk
+
+
+@pytest.fixture(autouse=True)
+def in_2026(monkeypatch):
+    monkeypatch.setattr(salary, "today", lambda: date(2026, 12, 24))
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -20,9 +30,33 @@ def test_salary_in_description(text, expected):
 @pytest.mark.parametrize("text", [
     "Perusahaan dengan omzet 500 juta", "Bonus 10 juta", "Gaji menarik dan tunjangan 1-3 juta",
     "Pengalaman 1 - 2 tahun", "", None,
+    "Kami melayani 2-3 juta pelanggan", "Omzet Rp 50.000.000 - Rp 100.000.000 per bulan", "Target penjualan Rp 100 - 200 juta per bulan",
+    "Modal 10-20 juta disediakan", "Investasi awal Rp 5.000.000 - Rp 10.000.000", "Mengelola anggaran Rp 100 juta - Rp 200 juta",
 ])
 def test_other_amounts_are_not_a_salary(text):
     assert find_salary({"description": text}) is None
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Gaji Rp. 4.500.000,- s/d Rp. 5.500.000,-", "Rp 4,5 juta – Rp 5,5 juta"),
+    ("Gaji: Rp 4.500.000,- - Rp 5.500.000,-", "Rp 4,5 juta – Rp 5,5 juta"),
+    ("Gaji Rp5.000.000/bulan - Rp7.000.000/bulan", "Rp 5 juta – Rp 7 juta"),
+    ("Gaji Rp 5 juta s.d. Rp 7 juta", "Rp 5 juta – Rp 7 juta"),
+    ("Salary: Rp 5,000,000 ~ Rp 7,000,000", "Rp 5 juta – Rp 7 juta"),
+    ("Gaji mulai dari Rp 5.000.000", "Mulai Rp 5 juta"),
+    ("Gaji hingga 10 juta", "Hingga Rp 10 juta"),
+    ("Gaji Rp 350.000 per hari", "Rp 350.000 / hari"),
+    ("Upah Rp 750.000/minggu", "Rp 750.000 / minggu"),
+    ("Gaji Rp 6.000.000 per bulan, kerja 5 hari per minggu", "Rp 6 juta"),
+])
+def test_the_ways_people_write_a_salary(text, expected):
+    assert find_salary({"description": text}).text == expected
+
+
+def test_a_daily_wage_or_an_upper_limit_is_not_compared_as_a_monthly_salary():
+    for text in ("Gaji Rp 350.000 per hari", "Gaji hingga 10 juta"):
+        assert compare_with_umk(find_salary({"description": text}), "Jakarta") == ""
+    assert compare_with_umk(find_salary({"description": "Gaji hingga 5 juta"}), "Jakarta") == "Di bawah UMK"
 
 
 def test_job_board_salary_wins_over_description():
@@ -42,6 +76,31 @@ def test_job_board_salary_wins_over_description():
 ])
 def test_umk_by_location(location, name, umk):
     assert find_umk(location) == {"name": name, "umk": umk}
+
+
+@pytest.mark.parametrize("location, name", [
+    ("Karangasem, Bali", "Kabupaten Karang Asem"), ("Gunungkidul, Yogyakarta", "Kabupaten Gunung Kidul"),
+    ("South Tangerang, Banten, Indonesia", "Kota Tangerang Selatan"), ("West Bandung Regency, West Java", "Kabupaten Bandung Barat"),
+])
+def test_other_spellings_of_a_place(location, name):
+    assert find_umk(location)["name"] == name
+
+
+def test_the_new_minimum_wage_starts_on_1_january(monkeypatch):
+    assert (salary.umk_year(), find_umk("Bekasi")["umk"]) == (2026, 5_999_443)
+    monkeypatch.setattr(salary, "today", lambda: date(2027, 1, 1))
+    assert (salary.umk_year(), find_umk("Bekasi")["umk"], find_umk("Jakarta")["umk"]) == (2027, 6_480_058, 6_136_941)
+    # Not in the 2027 file yet: no comparison is better than one with last year's wage.
+    assert find_umk("Medan") is None
+    monkeypatch.setattr(salary, "today", lambda: date(2028, 1, 1))
+    assert salary.umk_year() == 2028 and find_umk("Bekasi") is None
+
+
+def test_the_2027_file_has_known_places_and_no_wage_went_down():
+    read = lambda year: {(r["name"], r["tier"]): int(r["umk"]) for r in csv.DictReader(Path(salary.__file__).with_name(f"umk_{year}.csv").open(encoding="utf-8"))}
+    old, new = read(2026), read(2027)
+    assert len(new) == 130 and set(new) <= set(old)
+    assert all(1.03 < new[place] / old[place] < 1.45 for place in new)
 
 
 def test_unknown_location_has_no_umk():
@@ -93,6 +152,15 @@ def test_jobs_without_company_are_not_merged():
         for title in ("GIS Officer", "Driver", "Nurse")
     ])
     assert len(deduplicate_jobs(jobs)) == 3
+    same_title = pd.DataFrame([{"title": "Admin", "job_url": f"https://x/{i}", "location": "Jakarta"} for i in range(2)])
+    assert len(deduplicate_jobs(validate_jobs(same_title))) == 2
+
+
+def test_two_levels_of_a_job_are_two_jobs():
+    pair = lambda *titles: pd.DataFrame([{"title": t, "job_url": f"https://x/{i}", "company": "PT A", "location": "Jakarta"} for i, t in enumerate(titles)])
+    assert len(deduplicate_jobs(pair("Software Engineer Level 1", "Software Engineer Level 2"))) == 2
+    assert len(deduplicate_jobs(pair("Senior Software Engineer II", "Senior Software Engineer III"))) == 2
+    assert len(deduplicate_jobs(pair("Marketing Communication Officer", "Marketing Communications Officer"))) == 1
 
 
 def test_location_is_shortened_for_display():

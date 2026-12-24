@@ -5,17 +5,18 @@ from __future__ import annotations
 import csv
 import re
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 
 import pandas as pd
 
-UMK_YEAR = 2026
-UMK_FILE = Path(__file__).with_name(f"umk_{UMK_YEAR}.csv")
 NO_SALARY = "Tidak disebut"
 
 _NUMBER = r"\d+(?:[.,]\d+)*"
-_DASH = r"\s*(?:-|–|—|sampai|hingga|s/d|to)\s*"
+# People also write "Rp 4.500.000,- s/d" and "Rp 5.000.000/bulan -".
+_PER_MONTH = r"(?:\s*(?:/|per)\s*(?:bulan|bln|month))?"
+_DASH = rf"(?:,-+)?{_PER_MONTH}\s*(?:-|–|—|~|sampai(?: dengan)?|hingga|s\.?\s?/?\s?d\.?|to)\s*"
 _MILLION = r"\s*(?:juta|jt)\b"
 _RUPIAH = r"(?:rp|idr)\.?\s*"
 _RANGE_MILLION = re.compile(rf"({_NUMBER})(?:{_MILLION})?{_DASH}(?:{_RUPIAH})?({_NUMBER}){_MILLION}", re.IGNORECASE)
@@ -26,7 +27,16 @@ _SALARY_WORD = re.compile(
     r"gaji|salary|upah|penghasilan|pendapatan|income|take home|\bthp\b|kompensasi|compensation|remunerasi|honor",
     re.IGNORECASE,
 )
-_EXTRA_WORD = re.compile(r"bonus|komisi|commission|tunjangan|allowance|insentif|incentive|denda", re.IGNORECASE)
+_EXTRA_WORD = re.compile(
+    r"bonus|komisi|commission|tunjangan|allowance|insentif|incentive|denda|omz?s?et|turnover|revenue|target|modal|investasi"
+    r"|anggaran|budget|pinjaman|nilai proyek", re.IGNORECASE,
+)
+# "2-3 juta pelanggan" counts people, not money.
+_COUNTED = re.compile(r"\s*(?:pelanggan|pengguna|orang|user|customer|member|anggota|pengikut|follower|unduhan|transaksi|produk|unit)", re.IGNORECASE)
+_OTHER_PERIOD = re.compile(r"(?:,-+)?\s*(?:/|per|se)\s*(hari|day|minggu|week|jam|hour|shift|proyek|project)\b", re.IGNORECASE)
+_PERIOD_NAMES = {"day": "hari", "week": "minggu", "hour": "jam", "project": "proyek"}
+_AT_LEAST = re.compile(r"(?:mulai(?: dari)?|minimal|starting from|from)\s*$", re.IGNORECASE)
+_AT_MOST = re.compile(r"(?:hingga|sampai(?: dengan)?|maksimal|up to)\s*$", re.IGNORECASE)
 _YEARLY = re.compile(r"per annum|per year|annual|a year|per tahun|setahun|/ ?(?:year|tahun)", re.IGNORECASE)
 # Above this, a figure with "per year" next to it is a yearly salary. Below it, those words may be about something else.
 _YEARLY_FROM = 100_000_000
@@ -43,6 +53,15 @@ class Salary:
     # The ends of the listed range; None when the listing does not name that end.
     lowest: float | None = None
     highest: float | None = None
+
+
+def today() -> date:
+    return datetime.now(timezone(timedelta(hours=7))).date()
+
+
+def umk_year() -> int:
+    """A new minimum wage starts on 1 January."""
+    return today().year
 
 
 def _is_number(value) -> bool:
@@ -71,6 +90,12 @@ def _from_amounts(low: float, high: float) -> Salary:
     return Salary(text, (low + high) / 2, low, high)
 
 
+def _open_ended(low: float | None, high: float | None) -> Salary:
+    """A listing that names only one end."""
+    amount = high if low is None else low
+    return Salary(("Hingga " if low is None else "Mulai ") + format_rupiah(amount), amount, low, high)
+
+
 def _from_description(description) -> Salary | None:
     if not isinstance(description, str) or not description:
         return None
@@ -86,13 +111,21 @@ def _from_description(description) -> Salary | None:
                 continue
             # The nearest word before the figure decides what it is: "gaji" or "bonus".
             before = description[max(0, match.start() - 60):match.start()]
+            after = description[match.end():match.end() + 80]
             salary_at = max((word.start() for word in _SALARY_WORD.finditer(before)), default=-1)
             extra_at = max((word.start() for word in _EXTRA_WORD.finditer(before)), default=-1)
             # A single figure can be anything, so it needs a salary word.
-            if extra_at > salary_at or (needs_salary_word and salary_at < 0):
+            if extra_at > salary_at or (needs_salary_word and salary_at < 0) or _COUNTED.match(after):
                 continue
-            if amounts[0] >= _YEARLY_FROM and _YEARLY.search(before + description[match.end():match.end() + 80]):
+            if period := _OTHER_PERIOD.match(after):
+                unit = period[1].lower()
+                return Salary(f"{_from_amounts(amounts[0], amounts[-1]).text} / {_PERIOD_NAMES.get(unit, unit)}", None)
+            if amounts[0] >= _YEARLY_FROM and _YEARLY.search(before + after):
                 amounts = [amount / 12 for amount in amounts]
+            if len(amounts) == 1 and _AT_MOST.search(before):
+                return _open_ended(None, amounts[0])
+            if len(amounts) == 1 and _AT_LEAST.search(before):
+                return _open_ended(amounts[0], None)
             return _from_amounts(amounts[0], amounts[-1])
     return None
 
@@ -111,46 +144,51 @@ def find_salary(row) -> Salary | None:
         months = 12 if interval == "yearly" else 1
         if low is not None and high is not None:
             return _from_amounts(low / months, high / months)
-        prefix, amount = ("Mulai ", low) if low is not None else ("Hingga ", high)
-        monthly = amount / months
-        return Salary(prefix + format_rupiah(monthly), monthly, *((monthly, None) if low is not None else (None, monthly)))
+        return _open_ended(low and low / months, high and high / months)
 
     unit = {"hourly": "jam", "daily": "hari", "weekly": "minggu", "monthly": "bulan", "yearly": "tahun"}.get(interval)
     amounts = " – ".join(f"{amount:,.0f}" for amount in dict.fromkeys((low, high)) if amount is not None)
     return Salary(f"{currency} {amounts}".strip() + (f" / {unit}" if unit else ""), None)
 
 
-@lru_cache(maxsize=1)
-def _umk_table() -> dict[str, dict]:
-    """Index by plain name. "Bandung" means the city; the regency needs "Kabupaten"."""
-    with UMK_FILE.open(encoding="utf-8") as file:
+@lru_cache(maxsize=2)
+def _umk_table(year: int) -> dict[str, dict]:
+    """Index by plain name without spaces. "Bandung" means the city; the regency needs "Kabupaten"."""
+    path = Path(__file__).with_name(f"umk_{year}.csv")
+    if not path.exists():
+        return {}
+    with path.open(encoding="utf-8") as file:
         rows = list(csv.DictReader(file))
     table: dict[str, dict] = {}
     for row in sorted(rows, key=lambda item: item["tier"] == "kota"):
-        plain = row["name"].removeprefix("Kota ").lower()
+        plain = row["name"].removeprefix("Kota ").lower().replace(" ", "")
         entry = {"name": row["name"], "umk": int(row["umk"])}
         if row["tier"] == "kabupaten":
             entry["name"] = f"Kabupaten {row['name']}"
-            table[f"kabupaten {plain}"] = entry
+            table[f"kabupaten{plain}"] = entry
         else:
-            table[f"kota {plain}"] = entry
+            table[f"kota{plain}"] = entry
         table[plain] = entry
-    table["jakarta"] = {"name": "Jakarta", "umk": table["jakarta selatan"]["umk"]}
+    table["jakarta"] = {"name": "Jakarta", "umk": table["jakartaselatan"]["umk"]}
     table["solo"] = table["surakarta"]
     table["jogja"] = table["yogyakarta"]
+    table["southtangerang"] = table["tangerangselatan"]
+    table["kabupatenwestbandung"] = table["kabupatenbandungbarat"]
     return table
 
 
 def find_umk(location) -> dict | None:
     """Return the minimum wage for a location, or None instead of a guess."""
-    table = _umk_table()
+    table = _umk_table(umk_year())
+    if not table:
+        return None
     for part in str(location or "").lower().split(","):
         part = re.sub(r"\s+", " ", part).strip()
         if re.search(r"\bjakarta\b", part):
             return table["jakarta"]
         part = re.sub(r"^kab\.?\s+", "kabupaten ", part)
         part = re.sub(r"^(.+) regency$", r"kabupaten \1", part)
-        part = re.sub(r"^(.+) city$", r"\1", part)
+        part = re.sub(r"^(.+) city$", r"\1", part).replace(" ", "")
         if part in table:
             return table[part]
     return None

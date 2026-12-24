@@ -12,6 +12,7 @@ from salary import NO_SALARY, compare_with_umk, find_salary, find_umk, format_ru
 
 _TRACKING_PARAMS = {"utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "fbclid", "gclid", "ref", "referrer", "trk", "trackingid"}
 _COMMON_COMPANY_WORDS = {"pt", "tbk", "inc", "ltd", "llc", "corp", "corporation", "co", "company"}
+NO_COMPANY = "Perusahaan Tidak Disebutkan"
 _KNOWN_CITIES = ("jakarta", "surabaya", "bandung", "medan", "semarang", "yogyakarta", "tangerang", "bekasi", "depok", "bogor")
 
 
@@ -52,7 +53,8 @@ def job_fingerprint(row) -> str:
     title = _fingerprint_text(row.get("title", ""))
     company = _fingerprint_text(row.get("company", ""), company=True)
     location = _canonical_location(row.get("location", ""))
-    if not title or not company:
+    # Two employers that both leave their name out are not the same employer.
+    if not title or not company or row.get("company") == NO_COMPANY:
         return ""
     return "|".join((title, company, location))
 
@@ -75,8 +77,8 @@ def validate_jobs(df: pd.DataFrame, hours_old: int = 0, *, include_unknown_dates
     valid_df["job_url"] = valid_df["job_url"].map(normalize_job_url)
     valid_df = valid_df[(valid_df["title"] != "") & (valid_df["job_url"] != "")]
     if "company" not in valid_df.columns:
-        valid_df["company"] = "Perusahaan Tidak Disebutkan"
-    valid_df["company"] = valid_df["company"].fillna("Perusahaan Tidak Disebutkan").astype(str).str.strip()
+        valid_df["company"] = NO_COMPANY
+    valid_df["company"] = valid_df["company"].fillna(NO_COMPANY).astype(str).str.strip()
     if "location" not in valid_df.columns:
         valid_df["location"] = ""
     valid_df["location"] = valid_df["location"].fillna("").astype(str).str.strip()
@@ -99,6 +101,11 @@ def _clean_text(value: str) -> str:
     return re.sub(r"\s+", " ", str(value).strip().lower())
 
 
+def _levels(title: str) -> list[str]:
+    """The numbers in a title: "Engineer 1" and "Engineer 2" are two jobs."""
+    return re.findall(r"\d+|\b[ivx]+\b", title)
+
+
 def _job_key(row) -> str:
     return job_fingerprint(row)
 
@@ -119,7 +126,9 @@ def deduplicate_jobs(df: pd.DataFrame, threshold: int = 95) -> pd.DataFrame:
             continue
         duplicate = False
         for previous_title, previous_company, previous_location in retained:
-            if company != previous_company or fuzz.ratio(title, previous_title) < threshold:
+            if company != previous_company or company == NO_COMPANY.lower() or fuzz.ratio(title, previous_title) < threshold:
+                continue
+            if _levels(title) != _levels(previous_title):
                 continue
             if location and previous_location and fuzz.ratio(location, previous_location) < 85:
                 continue

@@ -14,7 +14,7 @@ from guide import render_search_guide
 from intelligence import score_jobs
 from opportunity import build_google_research_links, build_research_brief
 from pipeline import categorize_work_type, deduplicate_jobs, process_job_data, validate_jobs
-from salary import NO_SALARY, UMK_YEAR
+from salary import NO_SALARY, umk_year
 from scraper import DEFAULT_SITES, INDONESIA_SITES, SOURCE_HELP, SOURCE_LABELS, SUPPORTED_SITES
 from search_engine import SearchRun, search_sources
 from utils import build_google_career_search_term, build_manual_search_links, glassdoor_supports_country, inject_custom_css, render_verse
@@ -267,7 +267,7 @@ def render_job_detail(job: dict, key: str) -> None:
         st.markdown(f"**Kecocokan {job['match'].lower()}:** {job['Why Match']}.")
     if job["umk"]:
         st.markdown(
-            f"**Upah minimum {UMK_YEAR}** di {job['umk'].replace(': ', ' adalah ')}. "
+            f"**Upah minimum {umk_year()}** di {job['umk'].replace(': ', ' adalah ')}. "
             "[Hitung biaya hidup di Nafkah ↗](https://nafkah.adenaufal.com/)"
         )
     links = " · ".join(f"[{name}]({url})" for name, url in build_google_research_links(job))
