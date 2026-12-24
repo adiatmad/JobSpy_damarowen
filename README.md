@@ -13,10 +13,10 @@
 - Removes old and duplicate listings, and puts the closest matches first. You can also sort by date or salary, and show only remote, hybrid or on-site jobs.
 - Matches common Indonesian and English job words. "Admin" also finds "Administrasi".
 - Shows each job as a card with its salary, a link to the original page and your status, such as *Dilamar* (applied) or *Wawancara* (interview).
-- Reads the salary from the job board or the description, and compares it with the 2026 minimum wage (UMK) of that city. A range that starts below the minimum says *Mulai di bawah UMK*.
+- Reads the salary from the job board or the description, and compares it with this year's minimum wage (UMK) of that city. A range that starts below the minimum says *Mulai di bawah UMK*. Daily and weekly wages are shown, but not compared.
 - Says so when a board blocks or limits the search. No results and a failed search are different things.
 - Gives direct links to the same search on JobStreet, Glints, Kalibrr and Google.
-- Keeps your list in a CSV file that you download and open again later.
+- Keeps your list in a CSV file that you download and open again later, also after you saved it in Excel.
 
 ## Your data
 
@@ -75,7 +75,7 @@ Set `SEARXNG_URL` to add results from a SearXNG server. `JOBSPY_SCRAPLING=1` or 
 
 - Job board scraping: [JobSpy](https://github.com/speedyapply/JobSpy) (MIT)
 - BambooHR jobs: [Stapply's open dataset](https://github.com/kalil0321/ats-scrapers), CC0
-- Minimum wages: [Nafkah](https://nafkah.adenaufal.com/), CC-BY-4.0, from the 2026 governors' decrees. 2027: governors' decrees, read from [InfoLoker](https://infoloker.co.id/info-ump) and checked against news reports for West Java, Central Java, Banten and Bali
+- Minimum wages: [Nafkah](https://nafkah.adenaufal.com/), CC-BY-4.0, from the 2026 governors' decrees. 2027: governors' decrees, read from [InfoLoker](https://infoloker.co.id/info-ump) and checked against news reports for West Java, Central Java, Banten and Bali. Batam: [ICB Data](https://www.icbdata.com/blog/ump-umk-2027)
 
 ## AI-assisted development
 
