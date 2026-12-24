@@ -46,13 +46,21 @@ def to_csv(frame: pd.DataFrame) -> bytes:
 def from_csv(content: bytes) -> pd.DataFrame:
     """Read a list saved by this app. Raises ValueError with a message for the visitor."""
     try:
-        frame = pd.read_csv(io.BytesIO(content), dtype=str, keep_default_na=False, nrows=MAX_ROWS)
-    except (ValueError, UnicodeDecodeError) as exc:
+        try:
+            text = content.decode("utf-8-sig")
+        except UnicodeDecodeError:  # Excel's plain "CSV"
+            text = content.decode("cp1252")
+        # Excel in Indonesian writes semicolons. The column names have none of these signs.
+        separator = max(",;\t", key=text.split("\n", 1)[0].count)
+        frame = pd.read_csv(io.StringIO(text), sep=separator, dtype=str, keep_default_na=False, nrows=MAX_ROWS)
+    except ValueError as exc:
         raise ValueError("File ini tidak bisa dibaca sebagai CSV.") from exc
     if not {"status", "title", "job_url"} <= set(frame.columns):
         raise ValueError("File ini bukan daftar dari Teman Cari Kerja.")
     frame = frame.reindex(columns=list(COLUMNS), fill_value="")
     frame = frame.map(lambda value: value[1:] if value[:1] == "'" and value[1:2] in {"=", "+", "-", "@"} else value)
+    # Excel in Indonesian also turns 2026-12-01 into 01/12/2026.
+    frame["date_posted"] = frame["date_posted"].str.replace(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", lambda m: f"{m[3]}-{int(m[2]):02}-{int(m[1]):02}", regex=True)
     is_link = frame["job_url"].map(lambda url: urlsplit(url).scheme in {"http", "https"})
     frame = frame[is_link & frame["status"].isin(STATUSES[1:])]
     return frame.drop_duplicates("job_url").reset_index(drop=True)
