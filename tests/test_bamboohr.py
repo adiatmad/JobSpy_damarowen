@@ -103,6 +103,20 @@ def test_screen_shows_and_saves_company_jobs(data_file, monkeypatch):
     assert app.session_state["saved"]["source"].tolist() == ["BambooHR"]
 
 
+def test_a_job_that_is_in_the_file_twice_is_shown_once(tmp_path, monkeypatch):
+    st.cache_resource.clear()
+    path = tmp_path / "jobs.parquet"
+    # The second link is the same page with a tracking code.
+    pd.DataFrame([
+        job(1, "Teacher", "Jakarta", "ID"), job(1, "Teacher", "Jakarta", "ID"),
+        job(1, "Teacher", "Jakarta", "ID", url="https://org1.bamboohr.com/careers/1?utm_source=x"),
+    ]).to_parquet(path)
+    monkeypatch.setattr(bamboohr, "download_jobs", lambda: bamboohr.read_jobs(path))
+    app = open_tab()
+    assert not app.exception
+    assert "1 lowongan" in texts(app.subheader)
+
+
 def test_screen_says_when_the_file_cannot_be_read(monkeypatch):
     st.cache_resource.clear()
 

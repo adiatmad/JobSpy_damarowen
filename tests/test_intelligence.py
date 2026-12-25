@@ -2,7 +2,7 @@ from datetime import date, timedelta
 
 import pandas as pd
 
-from intelligence import score_jobs
+from intelligence import mentions_all, score_jobs
 from pipeline import deduplicate_jobs, job_fingerprint, normalize_job_url, validate_jobs
 
 
@@ -145,3 +145,10 @@ def test_indonesian_and_english_job_words_match():
         "Staff Administrasi": "Strong", "Sopir Pribadi": "Weak",
     }
     assert score_jobs(jobs, "driver", "Surabaya").iloc[0]["title"] == "Sopir Pribadi"
+
+
+def test_a_word_counts_at_the_end_of_a_sentence_too():
+    assert mentions_all("climate", "We work on climate.")
+    assert mentions_all("data analyst", "Dicari: data analyst - Jakarta...")
+    assert mentions_all("node.js", "We use Node.js.") and mentions_all("c++", "C++.") and mentions_all(".net", "Uses .NET.")
+    assert not mentions_all("climate", "We work on climates.")

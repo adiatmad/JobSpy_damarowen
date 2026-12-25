@@ -17,6 +17,7 @@ import requests
 from markdownify import markdownify
 
 from intelligence import mentions_all
+from pipeline import normalize_job_url
 
 DATA_URL = "https://storage.stapply.ai/jobs/v1/bamboohr/jobs.parquet"
 # The file was 59 MB in December 2026. The app has 1 GB of memory for all visitors.
@@ -78,6 +79,9 @@ def read_jobs(file) -> JobList:
     described = _descriptions(file, frame.loc[frame["in_indonesia"], "job_url"].tolist())
     frame["description"] = frame["job_url"].map(described).fillna("")
     frame["site"] = SITE
+    # Two cards with the same link would stop the whole page.
+    frame["job_url"] = frame["job_url"].map(normalize_job_url)
+    frame = frame.drop_duplicates("job_url")
     return JobList(frame.reset_index(drop=True), "" if pd.isna(checked_on) else checked_on.strftime("%Y-%m-%d"))
 
 

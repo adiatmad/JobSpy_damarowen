@@ -44,9 +44,10 @@ def _matching_words(wanted: set[str], found: set[str]) -> int:
 
 
 def _tokens(value: str) -> set[str]:
+    # A dot or dash at the end belongs to the sentence. The ones in "node.js" and ".net" belong to the word.
     return {
         token
-        for token in re.findall(r"[a-z0-9+#.-]+", str(value).lower())
+        for token in (part.lstrip("-").rstrip(".-") for part in re.findall(r"[a-z0-9+#.-]+", str(value).lower()))
         if len(token) > 1 and token not in LOCATION_STOPWORDS
     }
 
